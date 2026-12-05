@@ -16,12 +16,20 @@ import platform
 import sys
 
 def run_command(cmd, cwd=None):
-    """Run a shell command and print it."""
+    """
+    Run a shell command and print it.
+    
+    """
+
     print("Running:", " ".join(cmd))
     subprocess.run(cmd, cwd=cwd, check=True)
 
 def clone_supabase_repo():
-    """Clone the Supabase repository using sparse checkout if not already present."""
+    """
+    Clone the Supabase repository using sparse checkout if not already present.
+    
+    """
+
     if not os.path.exists("supabase"):
         print("Cloning the Supabase repository...")
         run_command([
@@ -39,8 +47,13 @@ def clone_supabase_repo():
         run_command(["git", "pull"])
         os.chdir("..")
 
+
 def fix_windows_line_endings():
-    """Fix CRLF line endings in Supabase config files on Windows."""
+    """
+    Fix CRLF line endings in Supabase config files on Windows.
+    
+    """
+
     if platform.system() != "Windows":
         return
     
@@ -59,14 +72,24 @@ def fix_windows_line_endings():
     except Exception as e:
         print(f"Warning: Could not fix line endings in pooler.exs: {e}")
 
+
 def prepare_supabase_env():
-    """Copy .env to .env in supabase/docker."""
+    """
+    Copy .env to .env in supabase/docker.
+    
+    """
     env_path = os.path.join("supabase", "docker", ".env")
     env_example_path = os.path.join(".env")
     print("Copying .env in root to .env in supabase/docker...")
     shutil.copyfile(env_example_path, env_path)
 
+
 def stop_existing_containers(profile=None):
+    """
+    Stop Existing Containers
+    
+    """
+    
     print("Stopping and removing existing containers for the unified project 'localai'...")
     cmd = ["docker", "compose", "-p", "localai"]
     if profile and profile != "none":
@@ -74,8 +97,13 @@ def stop_existing_containers(profile=None):
     cmd.extend(["-f", "docker-compose.yml", "down"])
     run_command(cmd)
 
+
 def start_supabase(environment=None):
-    """Start the Supabase services (using its compose file)."""
+    """
+    Start the Supabase services (using its compose file).
+    
+    """
+
     print("Starting Supabase services...")
     cmd = ["docker", "compose", "-p", "localai", "-f", "supabase/docker/docker-compose.yml"]
     if environment and environment == "public":
@@ -83,8 +111,13 @@ def start_supabase(environment=None):
     cmd.extend(["up", "-d"])
     run_command(cmd)
 
+
 def start_local_ai(profile=None, environment=None):
-    """Start the local AI services (using its compose file)."""
+    """
+    Start the local AI services (using its compose file).
+    
+    """
+
     print("Starting local AI services...")
     cmd = ["docker", "compose", "-p", "localai"]
     if profile and profile != "none":
@@ -97,8 +130,13 @@ def start_local_ai(profile=None, environment=None):
     cmd.extend(["up", "-d"])
     run_command(cmd)
 
+
 def generate_searxng_secret_key():
-    """Generate a secret key for SearXNG based on the current platform."""
+    """
+    Generate a secret key for SearXNG based on the current platform.
+    
+    """
+
     print("Checking SearXNG settings...")
 
     # Define paths for SearXNG settings files
@@ -169,8 +207,13 @@ def generate_searxng_secret_key():
         print("    $secretKey = -join ($randomBytes | ForEach-Object { \"{0:x2}\" -f $_ })")
         print("    (Get-Content searxng/settings.yml) -replace 'ultrasecretkey', $secretKey | Set-Content searxng/settings.yml")
 
+
 def check_and_fix_docker_compose_for_searxng():
-    """Check and modify docker-compose.yml for SearXNG first run."""
+    """
+    Check and modify docker-compose.yml for SearXNG first run.
+    
+    """
+
     docker_compose_path = "docker-compose.yml"
     if not os.path.exists(docker_compose_path):
         print(f"Warning: Docker Compose file not found at {docker_compose_path}")
@@ -236,6 +279,7 @@ def check_and_fix_docker_compose_for_searxng():
 
     except Exception as e:
         print(f"Error checking/modifying docker-compose.yml for SearXNG: {e}")
+
 
 def main():
     parser = argparse.ArgumentParser(description='Start the local AI and Supabase services.')
