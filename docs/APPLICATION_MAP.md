@@ -14,17 +14,16 @@
 | `docker-compose.override.private.yml` | Applied when `--environment private` (default). Publishes service ports strictly on `127.0.0.1` for local development access. |
 | `docker-compose.override.public.yml` | Applied to the main stack when `--environment public`. Resets published host ports (`!reset null`) on Supabase `analytics`, `kong`, and `supavisor` so only Caddy (`80`/`443`) accepts external traffic. |
 | `docker-compose.override.public.supabase.yml` | Applied to the Supabase pre-start command (`start_supabase("public")`). Identical `!reset null` port closure for `analytics`, `kong`, and `supavisor`. |
-| `Caddyfile` | Reverse proxy rules reading `{$N8N_HOSTNAME}`, `{$WEBUI_HOSTNAME}`, `{$FLOWISE_HOSTNAME}`, `{$LANGFUSE_HOSTNAME}`, `{$SUPABASE_HOSTNAME}`, `{$NEO4J_HOSTNAME}`, and `{$LETSENCRYPT_EMAIL}`. Imports `/etc/caddy/addons/*.conf`. Blocks for `{$OLLAMA_HOSTNAME}` and `{$SEARXNG_HOSTNAME}` exist but are commented out by default. |
+| `Caddyfile` | Reverse proxy rules reading `{$N8N_HOSTNAME}`, `{$WEBUI_HOSTNAME}`, `{$LANGFLOW_HOSTNAME}`, `{$LANGFUSE_HOSTNAME}`, `{$SUPABASE_HOSTNAME}`, `{$NEO4J_HOSTNAME}`, and `{$LETSENCRYPT_EMAIL}`. Imports `/etc/caddy/addons/*.conf`. Blocks for `{$OLLAMA_HOSTNAME}` and `{$SEARXNG_HOSTNAME}` exist but are commented out by default. |
 | `caddy-addon/` | Mounts read-only to `/etc/caddy/addons` inside `caddy`. Drop extra `*.conf` Caddy virtual host blocks here without editing `Caddyfile`. |
-| `.env.example` | Template environment file for all stacks (n8n, Supabase Postgres/JWT/Pooler/Storage S3 stubs, Neo4j, Langfuse/ClickHouse/MinIO, Caddy hostnames, Flowise optional auth, Kong, PostgREST, GoTrue, Studio, Logflare). Must be copied to `.env` before starting. |
+| `.env.example` | Template environment file for all stacks (n8n, Supabase Postgres/JWT/Pooler/Storage S3 stubs, Neo4j, Langfuse/ClickHouse/MinIO, Caddy hostnames, Langflow optional auth/secret key, Kong, PostgREST, GoTrue, Studio, Logflare). Must be copied to `.env` before starting. |
 | `.gitignore` | Ignores `.env`, `volumes/`, `shared/`, `neo4j/`, `shared-backup/`, `.env.test`, `searxng/settings.yml`, `searxng/uwsgi*`, and `supabase/`. |
 | `.gitattributes` | `* text=auto` — auto-detects text files and normalizes to LF in git index. |
 | `AGENTS.md` / `CLAUDE.md` | Agent instructions (`CLAUDE.md` delegates via `@AGENTS.md`). |
 | `README.md` | Upstream user documentation and walkthrough links. (Contains legacy port/model references; defer to `AGENTS.md` and this document for exact container ports.) |
 | `n8n_pipe.py` | Open WebUI Python `Pipe` function (`n8n_pipe`, v0.1.0) that forwards chat messages (`chatInput`, `sessionId`) via HTTP POST with Bearer auth to an n8n webhook and extracts `output`. |
 | `n8n/backup/workflows/` | 4 starter n8n RAG workflows (`Local_RAG_AI_Agent_n8n_Workflow.json`, `V1_Local_RAG_AI_Agent.json`, `V2_Local_Supabase_RAG_AI_Agent.json`, `V3_Local_Agentic_RAG_AI_Agent.json`). Mounted to `/backup` inside the `n8n` container. |
-| `flowise/` | 1 Flowise Agent Chatflow (`Web Search + n8n Agent Chatflow.json`) and 4 Flowise Custom Tool definitions (`create_google_doc-CustomTool.json`, `get_postgres_tables-CustomTool.json`, `send_slack_message_through_n8n-CustomTool.json`, `summarize_slack_conversation-CustomTool.json`). |
-| `n8n-tool-workflows/` | 4 companion n8n webhook workflows (`Create_Google_Doc.json`, `Get_Postgres_Tables.json`, `Post_Message_to_Slack.json`, `Summarize_Slack_Conversation.json`) designed to be invoked by the Flowise custom tools. |
+| `n8n-tool-workflows/` | 4 standalone n8n webhook workflows (`Create_Google_Doc.json`, `Get_Postgres_Tables.json`, `Post_Message_to_Slack.json`, `Summarize_Slack_Conversation.json`) callable via HTTP/webhook from Langflow (`API Request` / custom components) or n8n AI Agents. |
 | `searxng/settings-base.yml` | Base SearXNG configuration (`use_default_settings: true`, `limiter: false`, `image_proxy: true`, `redis://redis:6379/0`, formats `html` and `json`). Copied to `searxng/settings.yml` on first run. |
 
 ---
@@ -37,7 +36,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `n8n` | `n8n` | `n8nio/n8n:latest` | `5678` | `127.0.0.1:5678` | `N8N_HOSTNAME` (`:8001`) -> `n8n:5678` | `n8n_storage:/home/node/.n8n`, `./n8n/backup:/backup`, `./shared:/data/shared` | Connects to Supabase Postgres `db:5432` (`DB_TYPE=postgresdb`). Uses `N8N_ENCRYPTION_KEY`, `N8N_USER_MANAGEMENT_JWT_SECRET`. |
 | `open-webui` | `open-webui` | `ghcr.io/open-webui/open-webui:main` | `8080` | **`127.0.0.1:8080`** *(NOT 3000)* | `WEBUI_HOSTNAME` (`:8002`) -> `open-webui:8080` | `open-webui:/app/backend/data` | `extra_hosts: host.docker.internal:host-gateway`. |
-| `flowise` | `flowise` | `flowiseai/flowise` | `3001` | `127.0.0.1:3001` | `FLOWISE_HOSTNAME` (`:8003`) -> `flowise:3001` | `flowise:/root/.flowise` (Docker named volume) | Explicit `DATABASE_PATH`, `APIKEY_PATH`, `SECRETKEY_PATH`, `LOG_PATH`, `BLOB_STORAGE_PATH` under `/root/.flowise`; optional `FLOWISE_USERNAME` / `FLOWISE_PASSWORD`. |
+| `langflow` | `langflow` | `langflowai/langflow:latest` | `7860` | `127.0.0.1:7860` | `LANGFLOW_HOSTNAME` (`:8003`) -> `langflow:7860` | `langflow:/app/langflow` (Docker named volume) | SQLite storage (`LANGFLOW_DATABASE_URL=sqlite:////app/langflow/langflow.db`, `LANGFLOW_CONFIG_DIR=/app/langflow`); `LANGFLOW_AUTO_LOGIN` defaults to `true`; optional `LANGFLOW_SUPERUSER` / `LANGFLOW_SUPERUSER_PASSWORD` / `LANGFLOW_SECRET_KEY`. |
 | `ollama-cpu` / `ollama-gpu` / `ollama-gpu-amd` | `ollama` | `ollama/ollama:latest` (`:rocm` for AMD) | `11434` | `127.0.0.1:11434` | `OLLAMA_HOSTNAME` (`:8004`, commented out) -> `ollama:11434` | `ollama_storage:/root/.ollama` | Profiled (`cpu`, `gpu-nvidia`, `gpu-amd`). Multi-GPU enabled (`OLLAMA_GPU_COUNT=${OLLAMA_GPU_COUNT:-all}`, `OLLAMA_SCHED_SPREAD=${OLLAMA_SCHED_SPREAD:-1}`, optional `CUDA_VISIBLE_DEVICES`). `OLLAMA_CONTEXT_LENGTH=8192`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_MAX_LOADED_MODELS=2`. |
 | `ollama-pull-llama-*` | `ollama-pull-llama` | `ollama/ollama:latest` (`:rocm` for AMD) | — | — | — | `ollama_storage:/root/.ollama` | One-shot init container (`OLLAMA_HOST=ollama:11434`) pulling `qwen2.5:7b-instruct-q4_K_M` and `nomic-embed-text`. |
 | `qdrant` | `qdrant` | `qdrant/qdrant` | `6333` (HTTP), `6334` (gRPC) | `127.0.0.1:6333`, `127.0.0.1:6334` | — | `qdrant_storage:/qdrant/storage` | Vector database for RAG workflows. |
@@ -79,7 +78,7 @@ flowchart LR
     subgraph AI["AI & Automation Services"]
         OpenWebUI["open-webui (:8080)"]
         n8n["n8n (:5678)"]
-        Flowise["flowise (:3001)"]
+        Langflow["langflow (:7860)"]
         Ollama["ollama (:11434)"]
         Qdrant["qdrant (:6333/:6334)"]
         Neo4j["neo4j (:7474/:7687)"]
@@ -103,14 +102,16 @@ flowchart LR
     Redis[("redis / valkey (:6379)")]
 
     Browser --> Caddy
-    Caddy --> n8n & OpenWebUI & Flowise & LFWeb & Kong & Neo4j
+    Caddy --> n8n & OpenWebUI & Langflow & LFWeb & Kong & Neo4j
     OpenWebUI -- "n8n_pipe.py\nhttp://n8n:5678/webhook/..." --> n8n
-    Flowise -- "Custom Tools\nhttp://n8n:5678/webhook/..." --> n8n
+    Langflow -- "Webhooks / MCP\nhttp://n8n:5678/webhook/..." --> n8n
     n8n -- "Postgres + Chat Memory + pgvector" --> SupaDB
     n8n -- "Supabase Vector Store" --> Kong
     n8n -- "Vector Store" --> Qdrant
     n8n -- "LLM & Embeddings" --> Ollama
-    Flowise -- "http://ollama:11434" --> Ollama
+    Langflow -- "http://ollama:11434" --> Ollama
+    Langflow -- "http://qdrant:6333" --> Qdrant
+    Langflow -- "Observability" --> LFWeb
     SearXNG -- "Cache / Rate Limit" --> Redis
     LFWeb & LFWorker --> LFPG & ClickHouse & MinIO & Redis
     Kong --> SupaRest --> SupaDB
@@ -123,7 +124,7 @@ flowchart LR
    - **Shared Password**: Both Postgres services consume `${POSTGRES_PASSWORD}` from `.env`.
 2. **Shared Redis (`valkey:8-alpine`)**:
    - Container `redis` (`redis:6379`) is shared by **SearXNG** and **Langfuse** (`langfuse-web` + `langfuse-worker`).
-3. **Internal Docker DNS Addresses** (used inside n8n credentials, Flowise tools, and `n8n_pipe.py`):
+3. **Internal Docker DNS Addresses** (used inside n8n credentials, Langflow components, and `n8n_pipe.py`):
    - Ollama: `http://ollama:11434`
    - Qdrant: `http://qdrant:6333`
    - n8n: `http://n8n:5678`
@@ -145,15 +146,16 @@ flowchart LR
 | `V2_Local_Supabase_RAG_AI_Agent.json` | `LocalFileTrigger` watching `/data/shared` + Chat Trigger + Webhook `invoke_n8n_agent` | Supabase Vector Store (`documents` table) + Supabase Postgres (`db`) Chat Memory | `qwen2.5:7b-instruct-q4_K_M`, `nomic-embed-text:latest` | **Requires `NODES_EXCLUDE=[]`** in `docker-compose.yml` on n8n v2+ for `LocalFileTrigger`. Models match `ollama-pull-llama-*` init container. |
 | `V3_Local_Agentic_RAG_AI_Agent.json` | `LocalFileTrigger` watching `/data/shared` + Chat Trigger + Webhook `bf4dd093-bb02-472c-9454-7ab9af97bd1d` | Postgres `PGVector` (`documents_pg`) + SQL tables `document_metadata`, `document_rows` + Chat Memory | `qwen2.5:14b-8k` (via OpenAI-compatible Ollama node `Ollama (Change Base URL)`), `nomic-embed-text:latest` | **Requires `NODES_EXCLUDE=[]`** on n8n v2+. Supports PDF, Excel, CSV, and text extraction. Requires manual `qwen2.5:14b-8k` model or updating node model name to `qwen2.5:7b-instruct-q4_K_M`. |
 
-### B. Flowise Chatflow & n8n Tool Pairings (`flowise/` & `n8n-tool-workflows/`)
+### B. n8n Webhook Tool Workflows (`n8n-tool-workflows/`)
 
-| Flowise Asset | Paired n8n Tool Workflow | Auth / Model / Config Details |
+These 4 n8n webhook workflows can be invoked from **Langflow** (e.g., via `API Request` / custom Python components or MCP) or from other n8n agents using internal Docker DNS (`http://n8n:5678/webhook/...`):
+
+| n8n Tool Workflow | Endpoint & Method | Auth / Model / Config Details |
 | :--- | :--- | :--- |
-| `Web Search + n8n Agent Chatflow.json` | Uses the 4 Custom Tools below | Configured with `chatOllama` -> `http://ollama:11434` (`qwen2.5-coder:32b`), `braveSearchAPI`, `bufferMemory`, `inMemoryCache`. Connects directly to the Dockerized `ollama` service. |
-| `get_postgres_tables-CustomTool.json` | `Get_Postgres_Tables.json` | Calls `GET http://n8n:5678/webhook/d8db9fa3-04fe-43c8-9acf-e1912463477f` with `Authorization: Bearer ${$vars.headerauth}`. |
-| `create_google_doc-CustomTool.json` | `Create_Google_Doc.json` | **Placeholder URL** (`'Your n8n Webhook URL'`). Note: `Create_Google_Doc.json` uses the **same webhook UUID** `d8db9fa3-04fe-43c8-9acf-e1912463477f` as `Get_Postgres_Tables.json` (`POST` vs `GET`). Requires Google Drive OAuth2 in n8n. |
-| `send_slack_message_through_n8n-CustomTool.json` | `Post_Message_to_Slack.json` | **Placeholder URL** (`'Your n8n Webhook URL'`). Target workflow webhook is `POST /webhook/f17f77e5-51dc-4589-8b51-4c8adc23c3c0`. Requires Slack OAuth2 in n8n. |
-| `summarize_slack_conversation-CustomTool.json` | `Summarize_Slack_Conversation.json` | **Placeholder URL** (`'Your n8n Webhook URL'`). Target workflow webhook is `GET /webhook/66a5755c-5030-4a6b-9b5e-2e09a21456d6`. Uses **OpenAI `gpt-4o-mini`** (`openAiApi` credential) + Slack OAuth2. |
+| `Get_Postgres_Tables.json` | `GET http://n8n:5678/webhook/d8db9fa3-04fe-43c8-9acf-e1912463477f` | Queries Supabase Postgres (`db`) tables; supports Bearer header auth (`Authorization: Bearer ...`). |
+| `Create_Google_Doc.json` | `POST http://n8n:5678/webhook/d8db9fa3-04fe-43c8-9acf-e1912463477f` | Uses the **same webhook UUID** `d8db9fa3-04fe-43c8-9acf-e1912463477f` as `Get_Postgres_Tables.json` (`POST` vs `GET`). Requires Google Drive OAuth2 in n8n. |
+| `Post_Message_to_Slack.json` | `POST http://n8n:5678/webhook/f17f77e5-51dc-4589-8b51-4c8adc23c3c0` | Requires Slack OAuth2 in n8n. |
+| `Summarize_Slack_Conversation.json` | `GET http://n8n:5678/webhook/66a5755c-5030-4a6b-9b5e-2e09a21456d6` | Uses **OpenAI `gpt-4o-mini`** (`openAiApi` credential) + Slack OAuth2 in n8n. |
 
 ### C. Open WebUI Integration (`n8n_pipe.py`)
 - Install in Open WebUI (`http://localhost:8080`) under **Workspace -> Functions -> Add Function**.
@@ -168,7 +170,7 @@ All 7 initial configuration bugs identified during the repository audit have bee
 1. **Langfuse `REDIS_AUTH` (Resolved)**: `docker-compose.yml` now defaults `REDIS_AUTH: ${REDIS_AUTH:-}`, matching unauthenticated `redis` (`valkey:8-alpine`) and `searxng`. *Watchout:* If you ever enable `--requirepass` on Valkey, update both `REDIS_AUTH` and `searxng/settings-base.yml` together.
 2. **Langfuse `NEXTAUTH_URL` & MinIO External Endpoints (Resolved)**: `langfuse-web` now defaults `NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}`, `LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT` / `LANGFUSE_S3_BATCH_EXPORT_EXTERNAL_ENDPOINT` default to `http://localhost:9010`, and `LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT` is explicitly set to `http://minio:9000`.
 3. **n8n v2+ `LocalFileTrigger` (Resolved)**: `- NODES_EXCLUDE=[]` is uncommented in `x-n8n` so `V2` and `V3` `/data/shared` workflows work out of the box.
-4. **Dockerized Flowise Storage (Resolved)**: `flowise` now uses the named Docker volume `flowise:/root/.flowise` with explicit `DATABASE_PATH`, `APIKEY_PATH`, `SECRETKEY_PATH`, `LOG_PATH`, and `BLOB_STORAGE_PATH` env vars, and `Web Search + n8n Agent Chatflow.json` points to `http://ollama:11434`.
+4. **Dockerized Langflow Storage**: `langflow` replaces Flowise and uses the named Docker volume `langflow:/app/langflow` with `LANGFLOW_CONFIG_DIR=/app/langflow` and `LANGFLOW_DATABASE_URL=sqlite:////app/langflow/langflow.db` so SQLite flows and auto-generated keys persist across restarts. `LANGFLOW_AUTO_LOGIN` defaults to `true` for local use (set `LANGFLOW_AUTO_LOGIN=false` with `LANGFLOW_SUPERUSER`, `LANGFLOW_SUPERUSER_PASSWORD`, and `LANGFLOW_SECRET_KEY` for public deployments).
 5. **Multi-GPU `ollama-gpu` (Resolved)**: `ollama-gpu` uses `count: ${OLLAMA_GPU_COUNT:-all}` and `OLLAMA_SCHED_SPREAD=${OLLAMA_SCHED_SPREAD:-1}` with optional `CUDA_VISIBLE_DEVICES` passthrough. *Watchout:* Never set `CUDA_VISIBLE_DEVICES=""` (an empty string hides all GPUs in CUDA); leave it commented out in `.env` to use all GPUs.
 6. **`start_services.py` Hardening (Resolved)**: Added `.env` validation, `--check` preflight mode, `--update-supabase` opt-in pull (with `pooler.exs` checkout reset before pulling), `docker compose` / `docker-compose` auto-detection, Python `secrets.token_hex(32)` SearXNG key generation, and block-scoped multiline `cap_drop` toggling driven by `./searxng/uwsgi.ini`.
 7. **`.gitignore` (Resolved)**: Added `supabase/` so runtime sparse-checkouts stay untracked.
@@ -206,7 +208,7 @@ Before running `docker compose ... pull`, changing image tags, or pulling `supab
 3. **Check `supabase/docker/.env.example` diff** if `supabase/` was updated:
    - New Supabase releases periodically require new `.env` keys (e.g., `POOLER_DB_POOL_SIZE`, `GLOBAL_S3_BUCKET`, `REGION`, `STORAGE_TENANT_ID`, `S3_PROTOCOL_ACCESS_KEY_*`). Always merge missing keys into root `.env` before restarting.
 4. **Watch unpinned `:latest` / `:main` images**:
-   - `n8nio/n8n:latest`, `ghcr.io/open-webui/open-webui:main`, `flowiseai/flowise`, `neo4j:latest`, `qdrant/qdrant`, `minio/minio`, `clickhouse/clickhouse-server`, and `searxng/searxng:latest` have no major-version pins. Inspect release notes before pulling.
+   - `n8nio/n8n:latest`, `ghcr.io/open-webui/open-webui:main`, `langflowai/langflow:latest`, `neo4j:latest`, `qdrant/qdrant`, `minio/minio`, `clickhouse/clickhouse-server`, and `searxng/searxng:latest` have no major-version pins. Inspect release notes before pulling.
 
 ### C. Safe Upgrade & Restart Commands
 

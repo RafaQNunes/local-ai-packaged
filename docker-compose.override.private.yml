@@ -1,7 +1,7 @@
 services:
-  flowise:
+  langflow:
     ports:
-      - 127.0.0.1:3001:3001
+      - 127.0.0.1:7860:7860
 
   open-webui:
     ports:

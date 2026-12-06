@@ -6,7 +6,7 @@ volumes:
   ollama_storage:
   qdrant_storage:
   open-webui:
-  flowise:
+  langflow:
   caddy-data:
   caddy-config:
   valkey-data:
@@ -58,26 +58,25 @@ x-init-ollama: &init-ollama
     - "sleep 3; OLLAMA_HOST=ollama:11434 ollama pull qwen2.5:7b-instruct-q4_K_M; OLLAMA_HOST=ollama:11434 ollama pull nomic-embed-text"
 
 services:
-  flowise:
-    image: flowiseai/flowise
+  langflow:
+    image: langflowai/langflow:latest
     restart: unless-stopped
-    container_name: flowise
+    container_name: langflow
     expose:
-      - 3001/tcp
+      - 7860/tcp
     environment:
-      - PORT=3001
-      - FLOWISE_USERNAME=${FLOWISE_USERNAME:-}
-      - FLOWISE_PASSWORD=${FLOWISE_PASSWORD:-}
-      - DATABASE_PATH=/root/.flowise
-      - APIKEY_PATH=/root/.flowise
-      - SECRETKEY_PATH=/root/.flowise
-      - LOG_PATH=/root/.flowise/logs
-      - BLOB_STORAGE_PATH=/root/.flowise/storage
+      - LANGFLOW_HOST=0.0.0.0
+      - LANGFLOW_PORT=7860
+      - LANGFLOW_CONFIG_DIR=/app/langflow
+      - LANGFLOW_DATABASE_URL=sqlite:////app/langflow/langflow.db
+      - LANGFLOW_AUTO_LOGIN=${LANGFLOW_AUTO_LOGIN:-true}
+      - LANGFLOW_SUPERUSER
+      - LANGFLOW_SUPERUSER_PASSWORD
+      - LANGFLOW_SECRET_KEY
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - flowise:/root/.flowise
-    entrypoint: /bin/sh -c "sleep 3; flowise start"
+      - langflow:/app/langflow
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
@@ -146,7 +145,7 @@ services:
     environment:
       - N8N_HOSTNAME=${N8N_HOSTNAME:-":8001"}
       - WEBUI_HOSTNAME=${WEBUI_HOSTNAME:-":8002"}
-      - FLOWISE_HOSTNAME=${FLOWISE_HOSTNAME:-":8003"}
+      - LANGFLOW_HOSTNAME=${LANGFLOW_HOSTNAME:-":8003"}
       - OLLAMA_HOSTNAME=${OLLAMA_HOSTNAME:-":8004"}
       - SUPABASE_HOSTNAME=${SUPABASE_HOSTNAME:-":8005"}
       - SEARXNG_HOSTNAME=${SEARXNG_HOSTNAME:-":8006"}
