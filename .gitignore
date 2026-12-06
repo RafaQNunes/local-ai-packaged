@@ -6,4 +6,5 @@ shared-backup/
 .env.test
 searxng/settings.yml
 searxng/uwsgi*
+supabase/
 supabase

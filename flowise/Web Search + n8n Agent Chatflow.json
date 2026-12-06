@@ -398,7 +398,7 @@
         ],
         "inputs": {
           "cache": "{{inMemoryCache_0.data.instance}}",
-          "baseUrl": "http://host.docker.internal:11434",
+          "baseUrl": "http://ollama:11434",
           "modelName": "qwen2.5-coder:32b",
           "temperature": "0.5",
           "allowImageUploads": "",

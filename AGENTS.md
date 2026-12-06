@@ -11,11 +11,13 @@ A unified Docker Compose (`-p localai`) self-hosted AI development stack combini
 
 ### Start Services (Recommended Entry Point)
 ```bash
-python start_services.py --profile gpu-nvidia              # NVIDIA GPU, private (127.0.0.1 ports)
+python start_services.py --profile gpu-nvidia --check      # Validate .env, SearXNG, and host tools without starting containers
+python start_services.py --profile gpu-nvidia              # NVIDIA multi-GPU, private (127.0.0.1 ports)
 python start_services.py --profile gpu-amd                 # AMD GPU (ROCm, Linux only)
 python start_services.py --profile cpu                     # CPU-only Ollama
 python start_services.py --profile none                    # No Ollama container (e.g., host/Mac Ollama)
 python start_services.py --profile gpu-nvidia --environment public  # Caddy :80/:443 only
+python start_services.py --profile gpu-nvidia --update-supabase     # Explicitly pull upstream supabase/docker updates
 ```
 
 ### Stop Services
@@ -75,15 +77,13 @@ python start_services.py --profile <profile> --environment private
 - **Supabase Sync Check**: Whenever `supabase/` is cloned or pulled, diff `supabase/docker/.env.example` against root `.env` to ensure new required variables (e.g., `POOLER_DB_POOL_SIZE`, `GLOBAL_S3_BUCKET`, `REGION`, `STORAGE_TENANT_ID`, `S3_PROTOCOL_ACCESS_KEY_*`) are present.
 - **Unpinned Images**: `n8n`, `open-webui`, `flowise`, `neo4j`, `qdrant`, `minio`, `clickhouse`, and `searxng` track `:latest`/`:main`; check release notes for breaking changes before pulling.
 
-## Known Repo Pitfalls
+## Operational Guardrails & Resolved Fixes
 
-1. **Langfuse `REDIS_AUTH`**: `docker-compose.yml` defaults `REDIS_AUTH` to `LOCALONLYREDIS`, while `redis` (`valkey`) starts without `--requirepass` and `searxng` connects without auth.
-2. **Langfuse URL / MinIO External Port Mismatch**: `langfuse-web` defaults `NEXTAUTH_URL=http://localhost:3002` (private host port is `3000`) and MinIO external upload URLs default to `http://localhost:9090` (private host port is `9010`).
-3. **n8n v2+ `LocalFileTrigger`**: `NODES_EXCLUDE=[]` is commented out in `x-n8n`; `V2` and `V3` RAG workflows watching `/data/shared` require it uncommented.
-4. **Flowise Volume**: Named volume `flowise` is declared in `docker-compose.yml`, but the service mounts `~/.flowise:/root/.flowise`.
-5. **Single-GPU Pin**: `ollama-gpu` sets `count: 1`, using only one GPU on multi-GPU hosts.
-6. **`start_services.py` Hazards**: Does not check if `.env` exists before copying; unconditionally runs `git pull` on `supabase` (`master`), which can conflict with `pooler.exs` LF normalization on Windows; its SearXNG `cap_drop` check searches single-line `"cap_drop: - ALL"` instead of multiline YAML.
-7. **`.gitignore`**: Does not ignore `./supabase/`.
+- **Multi-GPU Ollama (`ollama-gpu`)**: `docker-compose.yml` uses `count: ${OLLAMA_GPU_COUNT:-all}` and `OLLAMA_SCHED_SPREAD=${OLLAMA_SCHED_SPREAD:-1}` with optional `CUDA_VISIBLE_DEVICES` passthrough. **Never** set `CUDA_VISIBLE_DEVICES=""` (empty string hides all GPUs in CUDA); leave it unset/commented to use all GPUs or pass indices (e.g. `1,0`).
+- **Dockerized Flowise Storage**: `flowise` mounts the named Docker volume `flowise:/root/.flowise` with explicit `DATABASE_PATH`, `APIKEY_PATH`, `SECRETKEY_PATH`, `LOG_PATH`, and `BLOB_STORAGE_PATH` inside `/root/.flowise`; `flowise/Web Search + n8n Agent Chatflow.json` targets `http://ollama:11434`.
+- **Shared Redis Auth**: `langfuse-web`, `langfuse-worker`, and `searxng` connect to `redis` (`valkey:8-alpine`) without auth (`REDIS_AUTH` defaults to empty). If you ever enable `--requirepass` on Valkey, update `REDIS_AUTH` and `searxng/settings-base.yml` together.
+- **SearXNG First-Run `cap_drop`**: `start_services.py` checks `./searxng/uwsgi.ini` and toggles `searxng`'s multiline `cap_drop: - ALL` block only inside the `searxng` service block.
+- **Resolved Repo Issues**: `NODES_EXCLUDE=[]` is enabled in `x-n8n`, `langfuse-web` defaults `NEXTAUTH_URL` to `http://localhost:3000`, MinIO external endpoints default to `http://localhost:9010` (with internal `http://minio:9000`), `start_services.py` supports `--check` / `--update-supabase` and `docker-compose` fallback, and `.gitignore` ignores `supabase/`.
 
 ## Workflow & Integration Files
 
