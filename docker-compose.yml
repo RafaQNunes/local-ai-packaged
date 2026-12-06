@@ -266,7 +266,7 @@ services:
       start_period: 1s
 
   minio:
-    image: minio/minio
+    image: pgsty/minio:latest
     restart: always
     entrypoint: sh
     # create the 'langfuse' bucket before starting the service
@@ -344,8 +344,8 @@ services:
       - SEARXNG_BASE_URL=${SEARXNG_HOSTNAME:+https://}${SEARXNG_HOSTNAME:-http://localhost:8081}/
       - UWSGI_WORKERS=${SEARXNG_UWSGI_WORKERS:-4}
       - UWSGI_THREADS=${SEARXNG_UWSGI_THREADS:-4}
-    cap_drop:
-      - ALL
+    # cap_drop: # Temporarily commented out for SearXNG first run
+    #   - ALL
     cap_add:
       - CHOWN
       - SETGID
