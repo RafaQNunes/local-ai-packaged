@@ -9,7 +9,7 @@ This module defines a Pipe class that utilizes N8N for an Agent
 
 from typing import Optional, Callable, Awaitable
 from pydantic import BaseModel, Field
-import os
+import asyncio
 import time
 import requests
 
@@ -26,11 +26,14 @@ def extract_event_info(event_emitter) -> tuple[Optional[str], Optional[str]]:
 class Pipe:
     class Valves(BaseModel):
         n8n_url: str = Field(
-            default="https://n8n.[your domain].com/webhook/[your webhook URL]"
+            default="http://n8n:5678/webhook/[your webhook URL]"
         )
         n8n_bearer_token: str = Field(default="...")
         input_field: str = Field(default="chatInput")
         response_field: str = Field(default="output")
+        request_timeout: int = Field(
+            default=120, description="Timeout in seconds for the n8n webhook request"
+        )
         emit_interval: float = Field(
             default=2.0, description="Interval in seconds between status emissions"
         )
@@ -91,22 +94,31 @@ class Pipe:
         if messages:
             question = messages[-1]["content"]
             try:
-                # Invoke N8N workflow
+                # Invoke N8N workflow without blocking the async event loop
                 headers = {
                     "Authorization": f"Bearer {self.valves.n8n_bearer_token}",
                     "Content-Type": "application/json",
                 }
                 payload = {"sessionId": f"{chat_id}"}
                 payload[self.valves.input_field] = question
-                response = requests.post(
-                    self.valves.n8n_url, json=payload, headers=headers
+                response = await asyncio.to_thread(
+                    requests.post,
+                    self.valves.n8n_url,
+                    json=payload,
+                    headers=headers,
+                    timeout=self.valves.request_timeout,
                 )
                 if response.status_code == 200:
-                    n8n_response = response.json()[self.valves.response_field]
+                    data = response.json()
+                    if not isinstance(data, dict) or self.valves.response_field not in data:
+                        raise ValueError(
+                            f"Missing expected response field '{self.valves.response_field}' in n8n response"
+                        )
+                    n8n_response = data[self.valves.response_field]
                 else:
                     raise Exception(f"Error: {response.status_code} - {response.text}")
 
-                # Set assitant message with chain reply
+                # Set assistant message with chain reply
                 body["messages"].append({"role": "assistant", "content": n8n_response})
             except Exception as e:
                 await self.emit_status(
@@ -130,6 +142,7 @@ class Pipe:
                     "content": "No messages found in the request body",
                 }
             )
+            return {"error": "No messages found in the request body"}
 
         await self.emit_status(__event_emitter__, "info", "Complete", True)
         return n8n_response

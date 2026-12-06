@@ -1,4 +1,6 @@
 .env
+__pycache__/
+*.pyc
 volumes/
 shared/
 neo4j/
@@ -6,5 +8,5 @@ shared-backup/
 .env.test
 searxng/settings.yml
 searxng/uwsgi*
+n8n/backup/*.json
 supabase/
-supabase

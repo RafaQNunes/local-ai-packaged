@@ -7,7 +7,7 @@ environment including Ollama for your local LLMs, Open WebUI for an interface to
 This is Cole's version with a couple of improvements and the addition of Supabase, Open WebUI, Langflow, Neo4j, Langfuse, SearXNG, and Caddy!
 Pre-built RAG AI Agent workflows from the video are included in `n8n/backup/workflows/` - see [Importing Starter Workflows](#importing-starter-workflows) for setup instructions.
 
-**IMPORANT**: Supabase has updated a couple environment variables so you may have to add some new default values in your .env that I have in my .env.example if you have had this project up and running already and are just pulling new changes. Specifically, you need to add "POOLER_DB_POOL_SIZE=5" to your .env. This is required if you have had the package running before June 14th.
+**IMPORTANT**: Supabase has updated a couple environment variables so you may have to add some new default values in your .env that I have in my .env.example if you have had this project up and running already and are just pulling new changes. Specifically, you need to add "POOLER_DB_POOL_SIZE=5" to your .env. This is required if you have had the package running before June 14th.
 
 **February 26th, 2026 Update**: The latest Supabase storage container (`storage-api v1.37.8`) now requires several new environment variables. If you have already been running the Local AI Package and are pulling new changes, you need to add the following to your `.env` file:
 ```bash
@@ -95,13 +95,22 @@ Before running the services, you need to set up your environment variables for S
    ############
    # Supabase Secrets
    ############
-   POSTGRES_PASSWORD=
+   POSTGRES_PASSWORD=        # Avoid '@', '%', ':', and '/' characters
    JWT_SECRET=
    ANON_KEY=
    SERVICE_ROLE_KEY=
    DASHBOARD_USERNAME=
    DASHBOARD_PASSWORD=
    POOLER_TENANT_ID=
+
+   ############
+   # Supabase Storage (defaults work for local stub storage)
+   ############
+   GLOBAL_S3_BUCKET=stub
+   REGION=stub
+   STORAGE_TENANT_ID=stub
+   S3_PROTOCOL_ACCESS_KEY_ID=
+   S3_PROTOCOL_ACCESS_KEY_SECRET=
 
    ############
    # Neo4j Secrets
@@ -116,26 +125,37 @@ Before running the services, you need to set up your environment variables for S
    MINIO_ROOT_PASSWORD=
    LANGFUSE_SALT=
    NEXTAUTH_SECRET=
-   ENCRYPTION_KEY=  
+   NEXTAUTH_URL=http://localhost:3000
+   ENCRYPTION_KEY=           # Must be 64 hex chars (e.g. `openssl rand -hex 32`)
    ```
 
 > [!IMPORTANT]
 > Make sure to generate secure random values for all secrets. Never use the example values in production.
 
-3. Set the following environment variables if deploying to production, otherwise leave commented:
+3. Set the following environment variables if deploying to production (`--environment public`), otherwise leave commented:
    ```bash
    ############
    # Caddy Config
    ############
 
    N8N_HOSTNAME=n8n.yourdomain.com
-   WEBUI_HOSTNAME=:openwebui.yourdomain.com
-   LANGFLOW_HOSTNAME=:langflow.yourdomain.com
-   SUPABASE_HOSTNAME=:supabase.yourdomain.com
-   OLLAMA_HOSTNAME=:ollama.yourdomain.com
-   SEARXNG_HOSTNAME=searxng.yourdomain.com
+   WEBUI_HOSTNAME=openwebui.yourdomain.com
+   LANGFLOW_HOSTNAME=langflow.yourdomain.com
+   SUPABASE_HOSTNAME=supabase.yourdomain.com
+   LANGFUSE_HOSTNAME=langfuse.yourdomain.com
    NEO4J_HOSTNAME=neo4j.yourdomain.com
-   LETSENCRYPT_EMAIL=your-email-address
+   LETSENCRYPT_EMAIL=you@yourdomain.com
+
+   # Also update these for public deployments:
+   NEXTAUTH_URL=https://langfuse.yourdomain.com
+   LANGFLOW_AUTO_LOGIN=false
+   LANGFLOW_SUPERUSER=admin
+   LANGFLOW_SUPERUSER_PASSWORD=your_secure_password
+   LANGFLOW_SECRET_KEY=your_random_secret_key
+
+   # Optional (commented out in Caddyfile by default because they have no built-in auth):
+   # OLLAMA_HOSTNAME=ollama.yourdomain.com
+   # SEARXNG_HOSTNAME=searxng.yourdomain.com
    ```   
 
 ---
@@ -176,14 +196,10 @@ If you're using a Mac with an M1 or newer processor, you can't expose your GPU t
 
 #### For Mac users running OLLAMA locally
 
-If you're running OLLAMA locally on your Mac (not in Docker), you need to modify the OLLAMA_HOST environment variable in the n8n service configuration. Update the x-n8n section in your Docker Compose file as follows:
+If you're running Ollama locally on your Mac (not in Docker, via `--profile none`), point Open WebUI to your host Ollama instance in `.env`:
 
-```yaml
-x-n8n: &service-n8n
-  # ... other configurations ...
-  environment:
-    # ... other environment variables ...
-    - OLLAMA_HOST=host.docker.internal:11434
+```bash
+OLLAMA_BASE_URL=http://host.docker.internal:11434
 ```
 
 Additionally, after you see "Editor is now accessible via: http://localhost:5678/":
@@ -199,7 +215,7 @@ python start_services.py --profile cpu
 ```
 
 ### The environment argument
-The **start-services.py** script offers the possibility to pass one of two options for the environment argument, **private** (default environment) and **public**:
+The **start_services.py** script offers the possibility to pass one of two options for the environment argument, **private** (default environment) and **public**:
 - **private:** you are deploying the stack in a safe environment, hence a lot of ports can be made accessible without having to worry about security
 - **public:** the stack is deployed in a public environment, which means the attack surface should be made as small as possible. All ports except for 80 and 443 are closed
 
@@ -216,7 +232,7 @@ equals the one initialized with
 
 ### Prerequisites for the below steps
 
-- Linux machine (preferably Unbuntu) with Nano, Git, and Docker installed
+- Linux machine (preferably Ubuntu) with Nano, Git, and Docker installed
 
 ### Extra steps
 
@@ -232,7 +248,7 @@ Before running the above commands to pull the repo and install everything:
    ufw does not shield ports published by docker, because the iptables rules configured by docker are analyzed before those configured by ufw. There is a solution to change this behavior, but that is out of scope for this project. Just make sure that all traffic runs through the caddy service via port 443. Port 80 should only be used to redirect to port 443.
 
    ---
-2. Run the **start-services.py** script with the environment argument **public** to indicate you are going to run the package in a public environment. The script will make sure that all ports, except for 80 and 443, are closed down, e.g.
+2. Run the **start_services.py** script with the environment argument **public** to indicate you are going to run the package in a public environment. The script will make sure that all ports, except for 80 and 443, are closed down, e.g.
 
 ```bash
    python3 start_services.py --profile gpu-nvidia --environment public
@@ -246,7 +262,7 @@ to the IP address of your cloud instance.
 
 **NOTE**: If you are using a cloud machine without the "docker compose" command available by default, such as a Ubuntu GPU instance on DigitalOcean, run these commands before running start_services.py:
 
-- DOCKER_COMPOSE_VERSION=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | grep 'tag_name' | cut -d\\" -f4)
+- `DOCKER_COMPOSE_VERSION=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | grep 'tag_name' | cut -d'"' -f4)`
 - sudo curl -L "https://github.com/docker/compose/releases/download/${DOCKER_COMPOSE_VERSION}/docker-compose-linux-x86_64" -o /usr/local/bin/docker-compose
 - sudo chmod +x /usr/local/bin/docker-compose
 - sudo mkdir -p /usr/local/lib/docker/cli-plugins
@@ -290,10 +306,10 @@ to get started.
    Alternatively, you can set up [local file triggers](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.localfiletrigger/).
 4. Select **Test workflow** to start running the workflow.
 5. If this is the first time you’re running the workflow, you may need to wait
-   until Ollama finishes downloading Llama3.1. You can inspect the docker
+   until Ollama finishes downloading `qwen2.5:7b-instruct-q4_K_M` and `nomic-embed-text` (note: V1 workflows reference `llama3.1:latest` and V3 references `qwen2.5:14b-8k`, which require a manual `ollama pull` or updating the model name in the node). You can inspect the docker
    console logs to check on the progress.
 6. Make sure to toggle the workflow as active and copy the "Production" webhook URL!
-7. Open <http://localhost:3000/> in your browser to set up Open WebUI.
+7. Open <http://localhost:8080/> in your browser to set up Open WebUI (note: <http://localhost:3000/> is Langfuse).
 You’ll only have to do this once. You are NOT creating an account with Open WebUI in the 
 setup here, it is only a local account for your instance!
 8. Go to Workspace -> Functions -> Add Function -> Give name + description then paste in
@@ -301,12 +317,11 @@ the code from `n8n_pipe.py`
 
    The function is also [published here on Open WebUI's site](https://openwebui.com/f/coleam/n8n_pipe/).
 
-9. Click on the gear icon and set the n8n_url to the production URL for the webhook
-you copied in a previous step.
+9. Click on the gear icon and set the `n8n_url` to the internal Docker webhook URL for your workflow (e.g., `http://n8n:5678/webhook/<webhook-id>`).
 10. Toggle the function on and now it will be available in your model dropdown in the top left! 
 
 To open n8n at any time, visit <http://localhost:5678/> in your browser.
-To open Open WebUI at any time, visit <http://localhost:3000/>.
+To open Open WebUI at any time, visit <http://localhost:8080/> (and Langfuse at <http://localhost:3000/>).
 
 With your n8n instance, you’ll have access to over 400 integrations and a
 suite of basic and advanced AI nodes such as
@@ -350,7 +365,7 @@ Here are solutions to common issues you might encounter:
 
 - **Supabase Analytics Startup Failure**: If the supabase-analytics container fails to start after changing your Postgres password, delete the folder `supabase/docker/volumes/db/data`.
 
-- **If using Docker Desktop**: Go into the Docker settings and make sure "Expose daemon on tcp://localhost:2375 without TLS" is turned on
+- **If using Docker Desktop**: Make sure Docker Desktop is running (with WSL 2 backend enabled on Windows). Keep "Expose daemon on tcp://localhost:2375 without TLS" **disabled** for security.
 
 - **Supabase Service Unavailable** - Make sure you don't have an "@" character in your Postgres password! If the connection to the kong container is working (the container logs say it is receiving requests from n8n) but n8n says it cannot connect, this is generally the problem from what the community has shared. Other characters might not be allowed too, the @ symbol is just the one I know for sure!
 
@@ -365,16 +380,16 @@ Here are solutions to common issues you might encounter:
   2. Enable WSL 2 backend
   3. See the [Docker GPU documentation](https://docs.docker.com/desktop/features/gpu/) for more details
 
-- **Linux GPU Support**: If you're having trouble running Ollama with GPU support on Linux, follow the [Ollama Docker instructions](https://github.com/ollama/ollama/blob/main/docs/docker.md).
+- **Linux GPU Support**: If you're having trouble running Ollama with GPU support on Linux, follow the [Ollama Docker instructions](https://github.com/ollama/ollama/blob/main/docs/docker.mdx).
 
 ### n8n Node Issues
 
-- **Local File Trigger or Execute Command nodes not available**: Starting with n8n v2+, these nodes are disabled by default for security. To enable them, uncomment `NODES_EXCLUDE=[]` in the `x-n8n` section of `docker-compose.yml` and restart n8n. See [Accessing local files](#accessing-local-files) for detailed instructions.
+- **Local File Trigger or Execute Command nodes not available**: Starting with n8n v2+, these nodes are disabled by default for security. This repository enables `NODES_EXCLUDE=[]` by default in the `x-n8n` section of `docker-compose.yml` so local `/data/shared` workflows work out of the box. See [Accessing local files](#accessing-local-files) for details.
 
 ## 👓 Recommended reading
 
 n8n is full of useful content for getting started quickly with its AI concepts
-and nodes. If you run into an issue, go to [support](#support).
+and nodes. If you run into an issue, check [Troubleshooting](#troubleshooting) or the [Local AI community](https://thinktank.ottomator.ai/c/local-ai/18).
 
 - [AI agents for developers: from theory to practice with n8n](https://blog.n8n.io/ai-agents/)
 - [Tutorial: Build an AI workflow in n8n](https://docs.n8n.io/advanced-ai/intro-tutorial/)
@@ -425,23 +440,22 @@ interact with the local filesystem.
 - [Local File Trigger](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.localfiletrigger/)
 - [Execute Command](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.executecommand/)
 
-**Enabling Local File Trigger and Execute Command nodes**
+**Local File Trigger and Execute Command nodes**
 
-Starting with n8n v2+, the `Local File Trigger` and `Execute Command` nodes are disabled by default for security reasons. To enable them in this local/self-hosted environment:
+Starting with n8n v2+, the `Local File Trigger` and `Execute Command` nodes are disabled by default for security reasons. They are pre-enabled in this repository via `NODES_EXCLUDE=[]` in the `x-n8n` section of `docker-compose.yml`:
 
-1. Open `docker-compose.yml`
-2. Find the `x-n8n` section and uncomment the `NODES_EXCLUDE` line:
-   ```yaml
-   x-n8n: &service-n8n
-     image: n8nio/n8n:latest
-     environment:
-       # ... other variables ...
-       - NODES_EXCLUDE=[]
-   ```
-3. Restart the n8n container:
-   ```bash
-   docker compose -p localai -f docker-compose.yml --profile <your-profile> up -d n8n
-   ```
+```yaml
+x-n8n: &service-n8n
+  image: n8nio/n8n:latest
+  environment:
+    # ... other variables ...
+    - NODES_EXCLUDE=[]
+```
+
+If you want to disable them again, remove or comment out `- NODES_EXCLUDE=[]` and restart the `n8n` container:
+```bash
+docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <your-profile> up -d n8n
+```
 
 See [n8n 2.0 Breaking Changes](https://docs.n8n.io/2-0-breaking-changes/#disable-executecommand-and-localfiletrigger-nodes-by-default) for more details.
 

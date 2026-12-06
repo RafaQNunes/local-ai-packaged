@@ -23,7 +23,7 @@ python start_services.py --profile gpu-nvidia --upgrade --update-supabase  # Als
 
 ### Stop Services
 ```bash
-docker compose -p localai -f docker-compose.yml --profile <profile> down
+docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down
 ```
 
 ### Single-Command Upgrades & Manual `docker compose` Usage
@@ -35,20 +35,20 @@ docker compose -p localai -f docker-compose.yml --profile <profile> down
 
 > **Correction vs legacy `README.md`:** Open WebUI is on **`127.0.0.1:8080`** (not `:3000`); **`127.0.0.1:3000`** is Langfuse Web; Supabase Studio/API (Kong) is on **`:8000`** (`8443` HTTPS). Caddy's default fallback `:8001`–`:8008` blocks are internal to Caddy only — `caddy` only publishes host ports `80` and `443`.
 
-| Service | Internal Docker DNS & Port | Private Host Port (`127.0.0.1`) | Public Caddy Var (Internal Target) |
+| Service | Internal Docker DNS & Port | Private Host Port | Public Caddy Var (Internal Target) |
 | :--- | :--- | :--- | :--- |
 | `n8n` | `http://n8n:5678` | `127.0.0.1:5678` | `N8N_HOSTNAME` (`:8001` -> `n8n:5678`) |
 | `open-webui` | `http://open-webui:8080` | `127.0.0.1:8080` | `WEBUI_HOSTNAME` (`:8002` -> `open-webui:8080`) |
 | `langflow` | `http://langflow:7860` | `127.0.0.1:7860` | `LANGFLOW_HOSTNAME` (`:8003` -> `langflow:7860`) |
 | `ollama` (`ollama-*`) | `http://ollama:11434` | `127.0.0.1:11434` | `OLLAMA_HOSTNAME` (`:8004`, commented in `Caddyfile`) |
-| `kong` (Supabase) | `http://kong:8000` | `:8000` (HTTP), `:8443` (HTTPS) | `SUPABASE_HOSTNAME` (`:8005` -> `kong:8000`) |
+| `kong` (Supabase) | `http://kong:8000` | `0.0.0.0:8000` (HTTP), `0.0.0.0:8443` (HTTPS) | `SUPABASE_HOSTNAME` (`:8005` -> `kong:8000`) |
 | `searxng` | `http://searxng:8080` | `127.0.0.1:8081` | `SEARXNG_HOSTNAME` (`:8006`, commented in `Caddyfile`) |
 | `langfuse-web` | `http://langfuse-web:3000` | `127.0.0.1:3000` | `LANGFUSE_HOSTNAME` (`:8007` -> `langfuse-web:3000`) |
 | `langfuse-worker` | `http://langfuse-worker:3030` | `127.0.0.1:3030` | — |
 | `neo4j` | `neo4j:7474` / `7473` / `7687` | `127.0.0.1:7474`, `7473`, `7687` | `NEO4J_HOSTNAME` (`:8008` -> `neo4j:7474`) |
 | `qdrant` | `http://qdrant:6333` (`6334` gRPC) | `127.0.0.1:6333`, `127.0.0.1:6334` | — |
 | `postgres` (Langfuse) | `postgres:5432` | `127.0.0.1:5433` | — |
-| `db` (Supabase) | `db:5432` (`supavisor` `6543`) | Supabase default (`6543`/`5432` pooler) | — |
+| `db` (Supabase) | `db:5432` (`supavisor` `6543`) | `0.0.0.0:6543` / `0.0.0.0:5432` (pooler) | — |
 | `clickhouse` | `clickhouse:8123` / `9000` / `9009` | `127.0.0.1:8123`, `9000`, `9009` | — |
 | `minio` | `http://minio:9000` (`9001` UI) | `127.0.0.1:9010` (`9000`), `127.0.0.1:9011` (`9001`) | — |
 | `redis` (`valkey`) | `redis:6379` | `127.0.0.1:6379` | — |

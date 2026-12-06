@@ -55,7 +55,7 @@ x-init-ollama: &init-ollama
   entrypoint: /bin/sh
   command:
     - "-c"
-    - "sleep 3; OLLAMA_HOST=ollama:11434 ollama pull qwen2.5:7b-instruct-q4_K_M; OLLAMA_HOST=ollama:11434 ollama pull nomic-embed-text"
+    - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull qwen2.5:7b-instruct-q4_K_M && OLLAMA_HOST=ollama:11434 ollama pull nomic-embed-text"
 
 services:
   langflow:
@@ -84,6 +84,8 @@ services:
     container_name: open-webui
     expose:
       - 8080/tcp
+    environment:
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -122,7 +124,7 @@ services:
       - 7474/tcp
       - 7687/tcp
     environment:
-        - NEO4J_AUTH=${NEO4J_AUTH:-"neo4j/your_password"}
+        - NEO4J_AUTH=${NEO4J_AUTH:-neo4j/your_password}
     restart: always
 
   caddy:
@@ -143,14 +145,14 @@ services:
       - caddy-data:/data:rw
       - caddy-config:/config:rw
     environment:
-      - N8N_HOSTNAME=${N8N_HOSTNAME:-":8001"}
-      - WEBUI_HOSTNAME=${WEBUI_HOSTNAME:-":8002"}
-      - LANGFLOW_HOSTNAME=${LANGFLOW_HOSTNAME:-":8003"}
-      - OLLAMA_HOSTNAME=${OLLAMA_HOSTNAME:-":8004"}
-      - SUPABASE_HOSTNAME=${SUPABASE_HOSTNAME:-":8005"}
-      - SEARXNG_HOSTNAME=${SEARXNG_HOSTNAME:-":8006"}
-      - LANGFUSE_HOSTNAME=${LANGFUSE_HOSTNAME:-":8007"}
-      - NEO4J_HOSTNAME=${NEO4J_HOSTNAME:-":8008"}
+      - N8N_HOSTNAME=${N8N_HOSTNAME:-:8001}
+      - WEBUI_HOSTNAME=${WEBUI_HOSTNAME:-:8002}
+      - LANGFLOW_HOSTNAME=${LANGFLOW_HOSTNAME:-:8003}
+      - OLLAMA_HOSTNAME=${OLLAMA_HOSTNAME:-:8004}
+      - SUPABASE_HOSTNAME=${SUPABASE_HOSTNAME:-:8005}
+      - SEARXNG_HOSTNAME=${SEARXNG_HOSTNAME:-:8006}
+      - LANGFUSE_HOSTNAME=${LANGFUSE_HOSTNAME:-:8007}
+      - NEO4J_HOSTNAME=${NEO4J_HOSTNAME:-:8008}
       - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:-internal}
     cap_drop:
       - ALL
@@ -331,12 +333,15 @@ services:
     container_name: searxng
     image: docker.io/searxng/searxng:latest
     restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
     expose:
       - 8080/tcp
     volumes:
       - ./searxng:/etc/searxng:rw
     environment:
-      - SEARXNG_BASE_URL=https://${SEARXNG_HOSTNAME:-localhost}/
+      - SEARXNG_BASE_URL=${SEARXNG_HOSTNAME:+https://}${SEARXNG_HOSTNAME:-http://localhost:8081}/
       - UWSGI_WORKERS=${SEARXNG_UWSGI_WORKERS:-4}
       - UWSGI_THREADS=${SEARXNG_UWSGI_THREADS:-4}
     cap_drop:

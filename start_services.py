@@ -51,9 +51,29 @@ def get_compose_cmd():
     return ["docker", "compose"]
 
 
-def validate_env_file():
+def parse_env_file(path=".env"):
     """
-    Ensure root .env exists before running Supabase or Docker Compose commands.
+    Parse KEY=VALUE pairs from an env file (stripping surrounding quotes).
+
+    """
+    values = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                v = v[1:-1]
+            values[k] = v
+    return values
+
+
+def validate_env_file(environment="private"):
+    """
+    Ensure root .env exists and validate critical secret/config formats before starting containers.
 
     """
     if not os.path.exists(".env"):
@@ -61,6 +81,55 @@ def validate_env_file():
         print("Copy .env.example to .env and configure your secrets before starting services.")
         sys.exit(1)
     print("Found root .env file.")
+
+    env = parse_env_file(".env")
+
+    encryption_key = env.get("ENCRYPTION_KEY", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", encryption_key):
+        print(
+            "Error: ENCRYPTION_KEY in .env must be a 64-character hex string (32 bytes).\n"
+            "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
+        )
+        sys.exit(1)
+
+    pg_password = env.get("POSTGRES_PASSWORD", "")
+    bad_chars = [c for c in "@%:/" if c in pg_password]
+    if bad_chars:
+        print(
+            f"Error: POSTGRES_PASSWORD in .env contains unsupported URI characters ({', '.join(bad_chars)}). "
+            "Remove @, %, :, and / to avoid breaking DATABASE_URL parsing across Langfuse, Supavisor, and n8n."
+        )
+        sys.exit(1)
+
+    if environment == "public":
+        if env.get("LANGFLOW_AUTO_LOGIN", "true").lower() != "false":
+            print(
+                "Warning: LANGFLOW_AUTO_LOGIN is not set to 'false' in .env; "
+                "Langflow will be exposed without authentication in --environment public."
+            )
+        nextauth_url = env.get("NEXTAUTH_URL", "http://localhost:3000")
+        if nextauth_url.startswith("http://localhost"):
+            print(
+                "Warning: NEXTAUTH_URL in .env still points to localhost; "
+                "set it to your public Langfuse URL (e.g., https://langfuse.yourdomain.com) for --environment public."
+            )
+        hostnames_set = any(
+            env.get(k)
+            for k in (
+                "N8N_HOSTNAME",
+                "WEBUI_HOSTNAME",
+                "LANGFLOW_HOSTNAME",
+                "SUPABASE_HOSTNAME",
+                "LANGFUSE_HOSTNAME",
+                "NEO4J_HOSTNAME",
+            )
+        )
+        email = env.get("LETSENCRYPT_EMAIL", "internal")
+        if hostnames_set and (email == "internal" or "@" not in email):
+            print(
+                "Warning: LETSENCRYPT_EMAIL in .env is missing or set to 'internal'; "
+                "Let's Encrypt / ZeroSSL requires a valid email address for public domains."
+            )
 
 
 def clone_supabase_repo(update_supabase=False):
@@ -231,9 +300,10 @@ def start_local_ai(profile=None, environment=None):
     run_command(cmd)
 
 
-def generate_searxng_secret_key():
+def generate_searxng_secret_key(check_only=False):
     """
     Ensure searxng/settings.yml exists and replace the placeholder secret key using Python secrets.
+    When check_only=True, only inspects state without modifying files.
 
     """
     print("Checking SearXNG settings...")
@@ -246,6 +316,9 @@ def generate_searxng_secret_key():
         return
 
     if not os.path.exists(settings_path):
+        if check_only:
+            print(f"SearXNG settings.yml not created yet (will be generated from {settings_base_path} on start).")
+            return
         print(f"SearXNG settings.yml not found. Creating from {settings_base_path}...")
         try:
             shutil.copyfile(settings_base_path, settings_path)
@@ -261,6 +334,9 @@ def generate_searxng_secret_key():
             content = f.read()
 
         if "ultrasecretkey" in content:
+            if check_only:
+                print("SearXNG settings.yml still uses placeholder secret key (will be generated on start).")
+                return
             print("Generating SearXNG secret key...")
             random_key = secrets.token_hex(32)
             updated = content.replace("ultrasecretkey", random_key)
@@ -270,7 +346,7 @@ def generate_searxng_secret_key():
         else:
             print("SearXNG secret key is already configured.")
     except Exception as e:
-        print(f"Error generating SearXNG secret key: {e}")
+        print(f"Error checking/generating SearXNG secret key: {e}")
 
 
 def check_and_fix_docker_compose_for_searxng(check_only=False):
@@ -285,14 +361,16 @@ def check_and_fix_docker_compose_for_searxng(check_only=False):
         return
 
     try:
-        with open(docker_compose_path, "r", encoding="utf-8") as file:
-            content = file.read()
+        with open(docker_compose_path, "rb") as raw_file:
+            raw_bytes = raw_file.read()
+        line_sep = "\r\n" if b"\r\n" in raw_bytes else "\n"
+        content = raw_bytes.decode("utf-8")
 
         uwsgi_path = os.path.join("searxng", "uwsgi.ini")
         is_first_run = not os.path.exists(uwsgi_path)
 
         searxng_block_re = re.compile(
-            r"(^  searxng:\r?\n(?:^(?!  [a-zA-Z0-9_-]+:).*\r?\n)*)",
+            r"(^  searxng:\r?\n(?:^(?!  [a-zA-Z0-9_-]+:).*(?:\r?\n|$))*)",
             re.MULTILINE,
         )
         match = searxng_block_re.search(content)
@@ -317,7 +395,7 @@ def check_and_fix_docker_compose_for_searxng(check_only=False):
         if is_first_run and active_cap_re.search(block):
             print("First run detected for SearXNG (searxng/uwsgi.ini missing). Temporarily commenting out SearXNG 'cap_drop: - ALL'...")
             new_block = active_cap_re.sub(
-                "    # cap_drop: # Temporarily commented out for SearXNG first run\n    #   - ALL",
+                f"    # cap_drop: # Temporarily commented out for SearXNG first run{line_sep}    #   - ALL",
                 block,
                 count=1,
             )
@@ -325,29 +403,30 @@ def check_and_fix_docker_compose_for_searxng(check_only=False):
         elif not is_first_run and commented_cap_re.search(block):
             print("SearXNG has been initialized (searxng/uwsgi.ini found). Re-enabling SearXNG 'cap_drop: - ALL'...")
             new_block = commented_cap_re.sub(
-                "    cap_drop:\n      - ALL",
+                f"    cap_drop:{line_sep}      - ALL",
                 block,
                 count=1,
             )
 
         if new_block != block:
             modified_content = content[:match.start(1)] + new_block + content[match.end(1):]
-            with open(docker_compose_path, "w", encoding="utf-8", newline="\n") as file:
-                file.write(modified_content)
+            with open(docker_compose_path, "wb") as file:
+                file.write(modified_content.encode("utf-8"))
     except Exception as e:
         print(f"Error checking/modifying docker-compose.yml for SearXNG: {e}")
 
 
-def run_preflight_checks():
+def run_preflight_checks(environment="private"):
     """
-    Validate prerequisites without cloning Supabase or starting any containers.
+    Validate prerequisites without cloning Supabase, modifying configs, or starting any containers.
 
     """
     print("Running preflight prerequisite checks (--check)...")
     hard_error = False
 
-    validate_env_file()
-    generate_searxng_secret_key()
+    validate_env_file(environment=environment)
+    check_supabase_env_sync()
+    generate_searxng_secret_key(check_only=True)
     check_and_fix_docker_compose_for_searxng(check_only=True)
 
     git_path = shutil.which("git")
@@ -432,10 +511,10 @@ def main():
     args = parser.parse_args()
 
     if args.check:
-        run_preflight_checks()
+        run_preflight_checks(environment=args.environment)
         return
 
-    validate_env_file()
+    validate_env_file(environment=args.environment)
     clone_supabase_repo(update_supabase=args.update_supabase)
     fix_windows_line_endings()
     check_supabase_env_sync()
