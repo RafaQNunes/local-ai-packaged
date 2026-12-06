@@ -55,7 +55,7 @@ x-init-ollama: &init-ollama
   entrypoint: /bin/sh
   command:
     - "-c"
-    - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull qwen2.5:7b-instruct-q4_K_M && OLLAMA_HOST=ollama:11434 ollama pull nomic-embed-text"
+    - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull qwen2.5:32b-instruct-q4_K_M && OLLAMA_HOST=ollama:11434 ollama pull bge-m3"
 
 services:
   langflow:

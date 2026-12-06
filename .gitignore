@@ -10,3 +10,5 @@ searxng/settings.yml
 searxng/uwsgi*
 n8n/backup/*.json
 supabase/
+docker-data/
+*.vhdx
