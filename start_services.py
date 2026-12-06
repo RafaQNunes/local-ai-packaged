@@ -120,6 +120,34 @@ def fix_windows_line_endings():
         print(f"Warning: Could not fix line endings in pooler.exs: {e}")
 
 
+def check_supabase_env_sync():
+    """
+    Warn if supabase/docker/.env.example defines active keys missing from root .env.
+
+    """
+    supa_example = os.path.join("supabase", "docker", ".env.example")
+    if not os.path.exists(supa_example) or not os.path.exists(".env"):
+        return
+
+    def parse_keys(path):
+        keys = set()
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if s and not s.startswith("#") and "=" in s:
+                    keys.add(s.split("=", 1)[0].strip())
+        return keys
+
+    root_keys = parse_keys(".env")
+    supa_keys = parse_keys(supa_example)
+    missing = sorted(supa_keys - root_keys)
+    if missing:
+        print(
+            "Warning: The following keys in supabase/docker/.env.example are missing from .env: "
+            + ", ".join(missing)
+        )
+
+
 def prepare_supabase_env():
     """
     Copy .env to .env in supabase/docker.
@@ -134,6 +162,24 @@ def prepare_supabase_env():
     env_example_path = ".env"
     print("Copying .env in root to .env in supabase/docker...")
     shutil.copyfile(env_example_path, env_path)
+
+
+def pull_images(profile=None, environment=None):
+    """
+    Pull the latest container images for both local AI and included Supabase services.
+
+    """
+    print("Pulling latest container images for project 'localai'...")
+    cmd = [*get_compose_cmd(), "-p", "localai"]
+    if profile and profile != "none":
+        cmd.extend(["--profile", profile])
+    cmd.extend(["-f", "docker-compose.yml"])
+    if environment == "private":
+        cmd.extend(["-f", "docker-compose.override.private.yml"])
+    elif environment == "public":
+        cmd.extend(["-f", "docker-compose.override.public.yml"])
+    cmd.append("pull")
+    run_command(cmd)
 
 
 def stop_existing_containers(profile=None, environment=None):
@@ -374,6 +420,11 @@ def main():
         help="Pull latest upstream changes in ./supabase when it already exists",
     )
     parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="Pull latest container images before restarting the stack",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Validate .env, SearXNG settings, and host prerequisites without cloning or starting containers",
@@ -387,11 +438,15 @@ def main():
     validate_env_file()
     clone_supabase_repo(update_supabase=args.update_supabase)
     fix_windows_line_endings()
+    check_supabase_env_sync()
     prepare_supabase_env()
 
     # Generate SearXNG secret key and check docker-compose.yml
     generate_searxng_secret_key()
     check_and_fix_docker_compose_for_searxng(check_only=False)
+
+    if args.upgrade:
+        pull_images(args.profile, args.environment)
 
     stop_existing_containers(args.profile, args.environment)
 

@@ -324,22 +324,21 @@ language model and Qdrant as your vector store.
 
 ## Upgrading
 
-To update all containers to their latest versions (n8n, Open WebUI, etc.), run these commands:
+To update all containers (both local AI and Supabase images) to their latest versions and restart the stack in a single command, run:
 
 ```bash
-# Stop all services
-docker compose -p localai -f docker-compose.yml --profile <your-profile> down
-
-# Pull latest versions of all containers
-docker compose -p localai -f docker-compose.yml --profile <your-profile> pull
-
-# Start services again with your desired profile
-python start_services.py --profile <your-profile>
+python start_services.py --profile <your-profile> --upgrade
 ```
 
 Replace `<your-profile>` with one of: `cpu`, `gpu-nvidia`, `gpu-amd`, or `none`.
 
-Note: The `start_services.py` script itself does not update containers - it only restarts them or pulls them if you are downloading these containers for the first time. To get the latest versions, you must explicitly run the commands above.
+To also pull the latest upstream `supabase/docker` Compose changes before pulling images and restarting, add `--update-supabase`:
+
+```bash
+python start_services.py --profile <your-profile> --upgrade --update-supabase
+```
+
+Without `--upgrade`, `start_services.py` restarts containers using the already-pulled local images (only pulling images if they are being downloaded for the first time).
 
 ## Troubleshooting
 

@@ -9,7 +9,7 @@
 
 | Path | Purpose & Behavior |
 | :--- | :--- |
-| `start_services.py` | Main bootstrapper and orchestrator. Validates `.env`, sparse-clones `supabase/supabase` (`master`, `docker/` folder only) into `./supabase` (only runs `git pull` when `--update-supabase` is passed), normalizes CRLF -> LF on `supabase/docker/volumes/pooler/pooler.exs` on Windows, copies `.env` -> `supabase/docker/.env`, generates `searxng/settings.yml` from `searxng/settings-base.yml` with a Python `secrets.token_hex(32)` key replacing `ultrasecretkey`, toggles `searxng` `cap_drop` based on `./searxng/uwsgi.ini`, supports `--check` preflight validation without starting containers and auto-detects `docker compose` vs `docker-compose`, runs `down`, starts Supabase, sleeps `10s`, and starts the local AI stack with `--profile` and `--environment`. |
+| `start_services.py` | Main bootstrapper and orchestrator. Validates `.env`, sparse-clones `supabase/supabase` (`master`, `docker/` folder only) into `./supabase` (only runs `git pull` when `--update-supabase` is passed), normalizes CRLF -> LF on `supabase/docker/volumes/pooler/pooler.exs` on Windows, warns if `supabase/docker/.env.example` has keys missing from `.env`, copies `.env` -> `supabase/docker/.env`, generates `searxng/settings.yml` from `searxng/settings-base.yml` with a Python `secrets.token_hex(32)` key replacing `ultrasecretkey`, toggles `searxng` `cap_drop` based on `./searxng/uwsgi.ini`, supports `--check` preflight validation without starting containers, `--upgrade` single-command image pull + restart, and auto-detects `docker compose` vs `docker-compose`, then runs `down`, starts Supabase, sleeps `10s`, and starts the local AI stack with `--profile` and `--environment`. |
 | `docker-compose.yml` | Primary Compose stack under implicit/explicit project `localai`. Uses top-level `include: [./supabase/docker/docker-compose.yml]`, defines 12 named volumes, 4 YAML anchors (`x-n8n`, `x-ollama`, `x-init-ollama`, `&langfuse-depends-on` / `&langfuse-worker-env`), core AI/data/proxy services, Langfuse v3 stack, and profiled Ollama + model-pull services. |
 | `docker-compose.override.private.yml` | Applied when `--environment private` (default). Publishes service ports strictly on `127.0.0.1` for local development access. |
 | `docker-compose.override.public.yml` | Applied to the main stack when `--environment public`. Resets published host ports (`!reset null`) on Supabase `analytics`, `kong`, and `supavisor` so only Caddy (`80`/`443`) accepts external traffic. |
@@ -210,15 +210,14 @@ Before running `docker compose ... pull`, changing image tags, or pulling `supab
 
 ### C. Safe Upgrade & Restart Commands
 
-Always include the matching environment override file when running manual `docker compose` commands (remember `./supabase/docker/docker-compose.yml` must exist first because `docker-compose.yml` includes it):
+Use `start_services.py --upgrade` for single-command upgrades (or include `--update-supabase` to also pull upstream `supabase/docker` Compose changes):
 
 ```bash
-# 1. Stop stack cleanly (replace <profile> with cpu | gpu-nvidia | gpu-amd | none)
-docker compose -p localai -f docker-compose.yml --profile <profile> down
+# Single-command upgrade of all local AI + Supabase container images (replace <profile> with cpu | gpu-nvidia | gpu-amd | none)
+python start_services.py --profile <profile> --environment private --upgrade
 
-# 2. Pull updated images
-docker compose -p localai -f docker-compose.yml --profile <profile> pull
-
-# 3. Start via orchestrator (or manually pass both override files)
-python start_services.py --profile <profile> --environment private
+# Also pull latest upstream supabase/docker Compose changes before upgrading
+python start_services.py --profile <profile> --environment private --upgrade --update-supabase
 ```
+
+If running manual `docker compose` commands instead, always include the matching environment override file (and remember `./supabase/docker/docker-compose.yml` must exist first because `docker-compose.yml` includes it).

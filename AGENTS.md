@@ -17,7 +17,8 @@ python start_services.py --profile gpu-amd                 # AMD GPU (ROCm, Linu
 python start_services.py --profile cpu                     # CPU-only Ollama
 python start_services.py --profile none                    # No Ollama container (e.g., host/Mac Ollama)
 python start_services.py --profile gpu-nvidia --environment public  # Caddy :80/:443 only
-python start_services.py --profile gpu-nvidia --update-supabase     # Explicitly pull upstream supabase/docker updates
+python start_services.py --profile gpu-nvidia --upgrade             # Pull latest images and restart in one command
+python start_services.py --profile gpu-nvidia --upgrade --update-supabase  # Also pull upstream supabase/docker updates
 ```
 
 ### Stop Services
@@ -25,14 +26,10 @@ python start_services.py --profile gpu-nvidia --update-supabase     # Explicitly
 docker compose -p localai -f docker-compose.yml --profile <profile> down
 ```
 
-### Manual `docker compose` Usage & Upgrades
+### Single-Command Upgrades & Manual `docker compose` Usage
+- **Recommended upgrade command**: `python start_services.py --profile <profile> --environment private --upgrade` (pulls all local AI + included Supabase images, checks `supabase/docker/.env.example` sync, stops containers, and restarts the stack). Add `--update-supabase` to also pull upstream `supabase/docker` changes.
 - `docker-compose.yml` has `include: [./supabase/docker/docker-compose.yml]` — manual `docker compose` commands will fail unless `./supabase/` has already been cloned by `start_services.py`.
-- Always pass the matching override file (`-f docker-compose.override.private.yml` or `-f docker-compose.override.public.yml`) when starting manually; otherwise private `127.0.0.1` ports will not bind (or public ports will stay open).
-```bash
-docker compose -p localai -f docker-compose.yml --profile <profile> down
-docker compose -p localai -f docker-compose.yml --profile <profile> pull
-python start_services.py --profile <profile> --environment private
-```
+- Always pass the matching override file (`-f docker-compose.override.private.yml` or `-f docker-compose.override.public.yml`) when running `docker compose` manually; otherwise private `127.0.0.1` ports will not bind (or public ports will stay open).
 
 ## Service & Port Mapping (Authoritative)
 
