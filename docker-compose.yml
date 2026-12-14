@@ -43,6 +43,7 @@ x-ollama: &service-ollama
     - OLLAMA_KV_CACHE_TYPE=${OLLAMA_KV_CACHE_TYPE:-q8_0}
     - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-2}
     - OLLAMA_SCHED_SPREAD=${OLLAMA_SCHED_SPREAD:-1}
+    - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
     - CUDA_VISIBLE_DEVICES
   volumes:
     - ollama_storage:/root/.ollama
@@ -55,7 +56,7 @@ x-init-ollama: &init-ollama
   entrypoint: /bin/sh
   command:
     - "-c"
-    - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull qwen2.5:32b-instruct-q4_K_M && OLLAMA_HOST=ollama:11434 ollama pull bge-m3"
+    - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull gemma4:e2b && OLLAMA_HOST=ollama:11434 ollama pull bge-m3"
 
 services:
   langflow:
@@ -77,6 +78,11 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - langflow:/app/langflow
+    deploy:
+      resources:
+        limits:
+          cpus : 2.0
+          memory: 2G
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
@@ -90,6 +96,10 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - open-webui:/app/backend/data
+    deploy:
+      resources:
+        limits:
+          memory: 3G
 
   n8n:
     <<: *service-n8n
@@ -125,7 +135,14 @@ services:
       - 7687/tcp
     environment:
         - NEO4J_AUTH=${NEO4J_AUTH:-neo4j/your_password}
+        - NEO4J_server_memory_heap_initial__size=256M
+        - NEO4J_server_memory_heap_max__size=512M
+        - NEO4J_server_memory_pagecache_size=256M
     restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 1G
 
   caddy:
     container_name: caddy
@@ -222,6 +239,11 @@ services:
       REDIS_TLS_CA: ${REDIS_TLS_CA:-/certs/ca.crt}
       REDIS_TLS_CERT: ${REDIS_TLS_CERT:-/certs/redis.crt}
       REDIS_TLS_KEY: ${REDIS_TLS_KEY:-/certs/redis.key}
+    deploy:
+      resources:
+        limits:
+          cpus : 2.0
+          memory: 2G
 
   langfuse-web:
     image: langfuse/langfuse:3
@@ -242,7 +264,12 @@ services:
       LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-}
       LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-}
       LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-}
-
+    deploy:
+      resources:
+        limits:
+          cpus : 2.0
+          memory: 2G
+  
   clickhouse:
     image: clickhouse/clickhouse-server
     restart: always
@@ -264,6 +291,11 @@ services:
       timeout: 5s
       retries: 10
       start_period: 1s
+    deploy:
+      resources:
+        limits:
+          cpus: 1.0
+          memory: 1G
 
   minio:
     image: pgsty/minio:latest
@@ -285,6 +317,11 @@ services:
       timeout: 5s
       retries: 5
       start_period: 1s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 512M
 
   postgres:
     image: postgres:${POSTGRES_VERSION:-17}

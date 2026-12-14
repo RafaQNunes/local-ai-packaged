@@ -1,0 +1,24 @@
+# Exemplo de configuração do WSL2 para a stack localai (Docker Desktop)
+#
+# O Windows não lê este arquivo diretamente do repositório.
+# Para aplicar na sua máquina:
+#   1. Copie este arquivo para: C:\Users\<SeuUsuario>\.wslconfig
+#   2. Pare os containers e feche o Docker Desktop
+#   3. Execute no PowerShell: wsl --shutdown
+#   4. Inicie o Docker Desktop novamente
+
+[wsl2]
+# Teto máximo de RAM que o vmmemWSL pode alocar (não é reserva fixa; cresce sob demanda).
+# Ajuste conforme a quantidade de containers ativos (ex.: 12GB a 16GB).
+memory=24GB
+
+# Swap para absorver picos pontuais sem causar OOM nos containers.
+swap=4GB
+
+# Devolve memória ociosa e cache de página para o Windows automaticamente,
+# evitando que o vmmemWSL retenha RAM após os containers ficarem inativos.
+# Opções: gradual (recomendado) | dropcache | disabled
+autoMemoryReclaim=gradual
+
+# Permite que o disco virtual (VHDX) do WSL2 encolha automaticamente ao liberar espaço.
+sparseVhd=true
