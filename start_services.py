@@ -57,7 +57,7 @@ def parse_env_file(path=".env"):
 
     """
     values = {}
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             s = line.strip()
             if not s or s.startswith("#") or "=" not in s:
@@ -88,7 +88,7 @@ def validate_env_file(environment="private"):
     if not re.fullmatch(r"[0-9a-fA-F]{64}", encryption_key):
         print(
             "Error: ENCRYPTION_KEY in .env must be a 64-character hex string (32 bytes).\n"
-            "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
+            'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
         )
         sys.exit(1)
 
@@ -116,6 +116,7 @@ def validate_env_file(environment="private"):
         hostnames_set = any(
             env.get(k)
             for k in (
+                "DASHBOARD_HOSTNAME",
                 "N8N_HOSTNAME",
                 "WEBUI_HOSTNAME",
                 "LANGFLOW_HOSTNAME",
@@ -146,10 +147,15 @@ def clone_supabase_repo(update_supabase=False):
             shutil.rmtree("supabase")
 
         print("Cloning the Supabase repository...")
-        run_command([
-            "git", "clone", "--filter=blob:none", "--no-checkout",
-            "https://github.com/supabase/supabase.git",
-        ])
+        run_command(
+            [
+                "git",
+                "clone",
+                "--filter=blob:none",
+                "--no-checkout",
+                "https://github.com/supabase/supabase.git",
+            ]
+        )
         run_command(["git", "sparse-checkout", "init", "--cone"], cwd="supabase")
         run_command(["git", "sparse-checkout", "set", "docker"], cwd="supabase")
         run_command(["git", "checkout", "master"], cwd="supabase")
@@ -159,7 +165,9 @@ def clone_supabase_repo(update_supabase=False):
         run_command(["git", "checkout", "--", pooler_rel], cwd="supabase", check=False)
         run_command(["git", "pull"], cwd="supabase")
     else:
-        print("Supabase repository already exists (skipping git pull; pass --update-supabase to update).")
+        print(
+            "Supabase repository already exists (skipping git pull; pass --update-supabase to update)."
+        )
 
 
 def fix_windows_line_endings():
@@ -200,7 +208,7 @@ def check_supabase_env_sync():
 
     def parse_keys(path):
         keys = set()
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 s = line.strip()
                 if s and not s.startswith("#") and "=" in s:
@@ -317,7 +325,9 @@ def generate_searxng_secret_key(check_only=False):
 
     if not os.path.exists(settings_path):
         if check_only:
-            print(f"SearXNG settings.yml not created yet (will be generated from {settings_base_path} on start).")
+            print(
+                f"SearXNG settings.yml not created yet (will be generated from {settings_base_path} on start)."
+            )
             return
         print(f"SearXNG settings.yml not found. Creating from {settings_base_path}...")
         try:
@@ -330,12 +340,14 @@ def generate_searxng_secret_key(check_only=False):
         print(f"SearXNG settings.yml already exists at {settings_path}")
 
     try:
-        with open(settings_path, "r", encoding="utf-8") as f:
+        with open(settings_path, encoding="utf-8") as f:
             content = f.read()
 
         if "ultrasecretkey" in content:
             if check_only:
-                print("SearXNG settings.yml still uses placeholder secret key (will be generated on start).")
+                print(
+                    "SearXNG settings.yml still uses placeholder secret key (will be generated on start)."
+                )
                 return
             print("Generating SearXNG secret key...")
             random_key = secrets.token_hex(32)
@@ -386,22 +398,36 @@ def check_and_fix_docker_compose_for_searxng(check_only=False):
         )
 
         if check_only:
-            state = "first run (no searxng/uwsgi.ini)" if is_first_run else "initialized (searxng/uwsgi.ini present)"
-            cap_state = "active" if active_cap_re.search(block) else ("commented" if commented_cap_re.search(block) else "custom")
+            state = (
+                "first run (no searxng/uwsgi.ini)"
+                if is_first_run
+                else "initialized (searxng/uwsgi.ini present)"
+            )
+            cap_state = (
+                "active"
+                if active_cap_re.search(block)
+                else ("commented" if commented_cap_re.search(block) else "custom")
+            )
             print(f"SearXNG state: {state}; cap_drop: {cap_state}.")
             return
 
         new_block = block
         if is_first_run and active_cap_re.search(block):
-            print("First run detected for SearXNG (searxng/uwsgi.ini missing). Temporarily commenting out SearXNG 'cap_drop: - ALL'...")
+            print(
+                "First run detected for SearXNG (searxng/uwsgi.ini missing). Temporarily commenting out SearXNG 'cap_drop: - ALL'..."
+            )
             new_block = active_cap_re.sub(
                 f"    # cap_drop: # Temporarily commented out for SearXNG first run{line_sep}    #   - ALL",
                 block,
                 count=1,
             )
-            print("Note: After the first run generates searxng/uwsgi.ini, re-running start_services.py will re-enable 'cap_drop'.")
+            print(
+                "Note: After the first run generates searxng/uwsgi.ini, re-running start_services.py will re-enable 'cap_drop'."
+            )
         elif not is_first_run and commented_cap_re.search(block):
-            print("SearXNG has been initialized (searxng/uwsgi.ini found). Re-enabling SearXNG 'cap_drop: - ALL'...")
+            print(
+                "SearXNG has been initialized (searxng/uwsgi.ini found). Re-enabling SearXNG 'cap_drop: - ALL'..."
+            )
             new_block = commented_cap_re.sub(
                 f"    cap_drop:{line_sep}      - ALL",
                 block,
@@ -409,7 +435,7 @@ def check_and_fix_docker_compose_for_searxng(check_only=False):
             )
 
         if new_block != block:
-            modified_content = content[:match.start(1)] + new_block + content[match.end(1):]
+            modified_content = content[: match.start(1)] + new_block + content[match.end(1) :]
             with open(docker_compose_path, "wb") as file:
                 file.write(modified_content.encode("utf-8"))
     except Exception as e:
@@ -466,7 +492,9 @@ def run_preflight_checks(environment="private"):
         if daemon_check.returncode == 0:
             print("Docker daemon is running and reachable.")
         else:
-            print("Warning: Docker daemon is not running yet (start Docker Desktop before launching containers).")
+            print(
+                "Warning: Docker daemon is not running yet (start Docker Desktop before launching containers)."
+            )
 
     supabase_compose = os.path.join("supabase", "docker", "docker-compose.yml")
     if os.path.exists(supabase_compose):
@@ -538,6 +566,19 @@ def main():
 
     # Then start the local AI services
     start_local_ai(args.profile, args.environment)
+
+    env = parse_env_file(".env")
+    dashboard_host = env.get("DASHBOARD_HOSTNAME", "").strip()
+    dashboard_port = env.get("DASHBOARD_PORT", "8090").strip() or "8090"
+    if args.environment == "public" and dashboard_host:
+        dashboard_url = (
+            dashboard_host
+            if dashboard_host.startswith(("http://", "https://"))
+            else f"https://{dashboard_host}"
+        )
+    else:
+        dashboard_url = f"http://localhost:{dashboard_port}"
+    print(f"Dashboard available at: {dashboard_url}")
 
 
 if __name__ == "__main__":

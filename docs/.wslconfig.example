@@ -10,10 +10,10 @@
 [wsl2]
 # Teto máximo de RAM que o vmmemWSL pode alocar (não é reserva fixa; cresce sob demanda).
 # Ajuste conforme a quantidade de containers ativos (ex.: 12GB a 16GB).
-memory=24GB
+memory=20GB
 
 # Swap para absorver picos pontuais sem causar OOM nos containers.
-swap=4GB
+swap=20GB
 
 # Devolve memória ociosa e cache de página para o Windows automaticamente,
 # evitando que o vmmemWSL retenha RAM após os containers ficarem inativos.

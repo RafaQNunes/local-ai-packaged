@@ -138,6 +138,7 @@ Before running the services, you need to set up your environment variables for S
    # Caddy Config
    ############
 
+   DASHBOARD_HOSTNAME=hub.yourdomain.com
    N8N_HOSTNAME=n8n.yourdomain.com
    WEBUI_HOSTNAME=openwebui.yourdomain.com
    LANGFLOW_HOSTNAME=langflow.yourdomain.com
@@ -227,6 +228,14 @@ equals the one initialized with
 ```bash
    python start_services.py --profile gpu-nvidia
    ```
+
+### Initial Dashboard Landing Page
+
+A static, zero-dependency landing page is included in `dashboard/` and served automatically by Caddy:
+- **Local (`--environment private`)**: Open `http://localhost:8090` (configurable via `DASHBOARD_PORT` in `.env`, bound strictly to `127.0.0.1:8090`) once containers are running, or open `dashboard/index.html` directly in your browser via `file://` while containers are stopped.
+- **Online (`--environment public`)**: Set `DASHBOARD_HOSTNAME=hub.yourdomain.com` in `.env` and open `https://hub.yourdomain.com` (standard HTTPS port `443`; port `8090` is not exposed publicly).
+
+The page reads `/config.json` from Caddy to auto-detect Local vs Online URLs, provides a manual mode toggle, lets you check service reachability on demand, and includes a quick-reference panel for stack commands and internal Docker DNS addresses.
 
 ## Deploying to the Cloud
 

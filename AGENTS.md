@@ -37,6 +37,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 | Service | Internal Docker DNS & Port | Private Host Port | Public Caddy Var (Internal Target) |
 | :--- | :--- | :--- | :--- |
+| `dashboard` (static via `caddy`) | `/srv/dashboard` (`http://caddy:8090`) | `127.0.0.1:8090` (`DASHBOARD_PORT`) | `DASHBOARD_HOSTNAME` (default `:${DASHBOARD_PORT:-8090}` -> `/srv/dashboard` + `/config.json`; standard HTTPS `:443` when public) |
 | `n8n` | `http://n8n:5678` | `127.0.0.1:5678` | `N8N_HOSTNAME` (`:8001` -> `n8n:5678`) |
 | `open-webui` | `http://open-webui:8080` | `127.0.0.1:8080` | `WEBUI_HOSTNAME` (`:8002` -> `open-webui:8080`) |
 | `langflow` | `http://langflow:7860` | `127.0.0.1:7860` | `LANGFLOW_HOSTNAME` (`:8003` -> `langflow:7860`) |
@@ -84,6 +85,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 ## Workflow & Integration Files
 
+- `dashboard/`: Zero-dependency static landing page (`index.html`, `styles.css`, `app.js`) mounted read-only at `/srv/dashboard` inside `caddy`. Auto-detects Local (private) vs Online (public) mode via Caddy's `/config.json` endpoint and also works offline via `file://`.
 - `n8n/backup/workflows/`: V1–V3 RAG agents (mounted at `/backup`; `./shared` mounted at `/data/shared`).
 - `n8n-tool-workflows/`: 4 standalone n8n webhook workflows (`Create_Google_Doc.json`, `Get_Postgres_Tables.json`, `Post_Message_to_Slack.json`, `Summarize_Slack_Conversation.json`) callable from Langflow (`API Request` / `MCP` / custom Python components) or n8n agents. Note `Get_Postgres_Tables.json` and `Create_Google_Doc.json` share webhook path `d8db9fa3-04fe-43c8-9acf-e1912463477f` (`GET` vs `POST`).
 - `n8n_pipe.py`: Open WebUI Pipe function (`n8n_url` must point to `http://n8n:5678/webhook/...`).

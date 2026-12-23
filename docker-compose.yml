@@ -41,7 +41,7 @@ x-ollama: &service-ollama
     - OLLAMA_CONTEXT_LENGTH=${OLLAMA_CONTEXT_LENGTH:-8192}
     - OLLAMA_FLASH_ATTENTION=${OLLAMA_FLASH_ATTENTION:-1}
     - OLLAMA_KV_CACHE_TYPE=${OLLAMA_KV_CACHE_TYPE:-q8_0}
-    - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-2}
+    - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-3}
     - OLLAMA_SCHED_SPREAD=${OLLAMA_SCHED_SPREAD:-1}
     - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
     - CUDA_VISIBLE_DEVICES
@@ -156,12 +156,15 @@ services:
       - 443/tcp
       - 443/udp
       - 80/tcp
+      - ${DASHBOARD_PORT:-8090}/tcp
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy-addon:/etc/caddy/addons:ro
+      - ./dashboard:/srv/dashboard:ro
       - caddy-data:/data:rw
       - caddy-config:/config:rw
     environment:
+      - DASHBOARD_HOSTNAME=${DASHBOARD_HOSTNAME:-:${DASHBOARD_PORT:-8090}}
       - N8N_HOSTNAME=${N8N_HOSTNAME:-:8001}
       - WEBUI_HOSTNAME=${WEBUI_HOSTNAME:-:8002}
       - LANGFLOW_HOSTNAME=${LANGFLOW_HOSTNAME:-:8003}

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MyHub · localai Dashboard</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="site-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+            </svg>
+          </div>
+          <div>
+            <h1>MyHub <span class="brand-sub">localai</span></h1>
+            <p class="subtitle">Self-hosted AI &amp; low-code development stack</p>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <div class="mode-toggle" role="group" aria-label="Environment mode">
+            <button type="button" id="mode-local" class="mode-btn" data-mode="local">Local</button>
+            <button type="button" id="mode-online" class="mode-btn" data-mode="online">Online</button>
+          </div>
+          <button type="button" id="check-status-btn" class="action-btn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+              <polyline points="21 3 21 9 15 9"></polyline>
+            </svg>
+            <span>Check Status</span>
+          </button>
+        </div>
+      </header>
+
+      <section class="status-bar" aria-live="polite">
+        <div class="status-pills">
+          <span id="env-badge" class="badge badge-neutral">Detecting mode…</span>
+          <span id="config-source-badge" class="badge badge-subtle">Config: default</span>
+          <span id="reachability-summary" class="summary-text">Click “Check Status” to probe running services.</span>
+        </div>
+        <div class="filter-wrap">
+          <input
+            type="search"
+            id="service-filter"
+            class="search-input"
+            placeholder="Filter services…"
+            aria-label="Filter services"
+            autocomplete="off"
+          />
+        </div>
+      </section>
+
+      <main id="services-container" class="services-container"></main>
+
+      <details class="quick-ref" id="quick-ref">
+        <summary class="quick-ref-summary">
+          <span class="quick-ref-title">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5"></polyline>
+              <line x1="12" y1="19" x2="20" y2="19"></line>
+            </svg>
+            Quick Reference
+          </span>
+          <span class="quick-ref-hint">Commands &amp; internal Docker DNS addresses</span>
+        </summary>
+
+        <div class="quick-ref-grid">
+          <div class="ref-card">
+            <h2>Stack Commands</h2>
+            <div class="ref-list" id="commands-list"></div>
+          </div>
+
+          <div class="ref-card">
+            <h2>Internal Docker DNS</h2>
+            <p class="ref-note">
+              Use these addresses inside n8n, Open WebUI (<code>n8n_pipe.py</code>), and Langflow components — not <code>localhost</code>.
+            </p>
+            <div class="ref-list" id="dns-list"></div>
+          </div>
+        </div>
+      </details>
+
+      <footer class="site-footer">
+        <span>Project: <code>localai</code> · Static landing page served by Caddy at <code>/srv/dashboard</code></span>
+        <span>Works offline &amp; via <code>file://</code></span>
+      </footer>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
