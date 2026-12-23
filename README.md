@@ -29,11 +29,25 @@ These are already included in the `.env.example`, so if you are setting up for t
 
 - Download my N8N + OpenWebUI integration [directly on the Open WebUI site.](https://openwebui.com/f/coleam/n8n_pipe/) (more instructions below)
 
+- [Architecture & codebase map](docs/codebase-map/INDEX.md) — system diagrams, data flows, and key files
+
+- [Application map & runbooks](docs/APPLICATION_MAP.md) — service mappings, backup, and upgrade procedures
+
+- [WSL 2 config example](docs/.wslconfig.example) — sample memory/resource limits for Docker Desktop on Windows
+
 ![n8n.io - Screenshot](https://raw.githubusercontent.com/n8n-io/self-hosted-ai-starter-kit/main/assets/n8n-demo.gif)
 
 Curated by <https://github.com/n8n-io> and <https://github.com/coleam00>, it combines the self-hosted n8n
 platform with a curated list of compatible AI products and components to
 quickly get started with building self-hosted AI workflows.
+
+### Initial Dashboard Landing Page
+
+A static, zero-dependency landing page is included in `dashboard/` and served automatically by Caddy:
+- **Local (`--environment private`)**: Open `http://localhost:8090` (configurable via `DASHBOARD_PORT` in `.env`, bound strictly to `127.0.0.1:8090`) once containers are running, or open `dashboard/index.html` directly in your browser via `file://` while containers are stopped.
+- **Online (`--environment public`)**: Set `DASHBOARD_HOSTNAME=hub.yourdomain.com` in `.env` and open `https://hub.yourdomain.com` (standard HTTPS port `443`; port `8090` is not exposed publicly).
+
+The page reads `/config.json` from Caddy to auto-detect Local vs Online URLs, provides a manual mode toggle, lets you check service reachability on demand, and includes a quick-reference panel for stack commands and internal Docker DNS addresses.
 
 ### What’s included
 
@@ -228,14 +242,6 @@ equals the one initialized with
 ```bash
    python start_services.py --profile gpu-nvidia
    ```
-
-### Initial Dashboard Landing Page
-
-A static, zero-dependency landing page is included in `dashboard/` and served automatically by Caddy:
-- **Local (`--environment private`)**: Open `http://localhost:8090` (configurable via `DASHBOARD_PORT` in `.env`, bound strictly to `127.0.0.1:8090`) once containers are running, or open `dashboard/index.html` directly in your browser via `file://` while containers are stopped.
-- **Online (`--environment public`)**: Set `DASHBOARD_HOSTNAME=hub.yourdomain.com` in `.env` and open `https://hub.yourdomain.com` (standard HTTPS port `443`; port `8090` is not exposed publicly).
-
-The page reads `/config.json` from Caddy to auto-detect Local vs Online URLs, provides a manual mode toggle, lets you check service reachability on demand, and includes a quick-reference panel for stack commands and internal Docker DNS addresses.
 
 ## Deploying to the Cloud
 
