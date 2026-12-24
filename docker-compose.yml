@@ -185,6 +185,7 @@ services:
         max-file: "1"
 
   langfuse-worker:
+    container_name: langfuse-worker
     image: langfuse/langfuse-worker:3
     restart: always
     depends_on: &langfuse-depends-on
@@ -204,6 +205,7 @@ services:
       ENCRYPTION_KEY: ${ENCRYPTION_KEY}
       TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-true}
       LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-true}
+      LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-ollama}
       CLICKHOUSE_MIGRATION_URL: ${CLICKHOUSE_MIGRATION_URL:-clickhouse://clickhouse:9000}
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
@@ -249,6 +251,7 @@ services:
           memory: 2G
 
   langfuse-web:
+    container_name: langfuse-web
     image: langfuse/langfuse:3
     restart: always
     depends_on: *langfuse-depends-on
@@ -274,6 +277,7 @@ services:
           memory: 2G
   
   clickhouse:
+    container_name: langfuse-clickhouse
     image: clickhouse/clickhouse-server
     restart: always
     user: "101:101"
@@ -289,7 +293,7 @@ services:
       - langfuse_clickhouse_data:/var/lib/clickhouse
       - langfuse_clickhouse_logs:/var/log/clickhouse-server
     healthcheck:
-      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -301,6 +305,7 @@ services:
           memory: 1G
 
   minio:
+    container_name: langfuse-minio
     image: pgsty/minio:latest
     restart: always
     entrypoint: sh
@@ -327,6 +332,7 @@ services:
           memory: 512M
 
   postgres:
+    container_name: langfuse-postgres
     image: postgres:${POSTGRES_VERSION:-17}
     restart: unless-stopped
     healthcheck:
