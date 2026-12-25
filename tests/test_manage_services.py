@@ -272,3 +272,53 @@ def test_cli_json_output_and_dry_run(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert captured["dry_run"] is True
     assert captured["groups"] == ["neo4j", "qdrant"]
     assert captured["planned_actions"] == ["stop localai-neo4j-1", "stop qdrant"]
+
+
+def test_sync_apply_skips_already_matching_containers(tmp_path: Path) -> None:
+    """sync(apply_desired=True) only starts stopped desired-ON and stops running desired-OFF."""
+    containers = _default_containers(running=False)
+    containers["qdrant"] = _make_inspect(running=True)
+    containers["localai-neo4j-1"] = _make_inspect(running=True)
+    backend = FakeDockerBackend(containers)
+    state_file = tmp_path / "services-state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "desired": {
+                    "neo4j": True,
+                    "langflow": False,
+                    "qdrant": False,
+                    "langfuse": False,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+    result = controller.sync(apply_desired=True, updated_by="startup-reconcile")
+
+    assert result["in_sync"] is True
+    assert backend.events == ["stop:qdrant"]
+
+
+def test_reconcile_on_startup_retries_until_success(tmp_path: Path) -> None:
+    """reconcile_on_startup retries transient proxy errors and succeeds once reachable."""
+    backend = FakeDockerBackend(_default_containers(running=True))
+    state_file = tmp_path / "services-state.json"
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+    attempts = 0
+    original_sync = controller.sync
+
+    def flaky_sync(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 2:
+            raise manage_services.ControlError("proxy not ready")
+        return original_sync(*args, **kwargs)
+
+    controller.sync = flaky_sync  # type: ignore[method-assign]
+    assert manage_services.reconcile_on_startup(
+        controller, max_attempts=3, retry_delay_seconds=0.01
+    )
+    assert attempts == 2

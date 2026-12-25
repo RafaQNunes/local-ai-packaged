@@ -519,13 +519,13 @@ class ServiceController:
             write_state_atomic(self._state_path, snapshot)
             return snapshot
 
-    def _ensure_container_ready_for_action(self, container_name: str) -> bool:
-        """Validate container existence and Compose project label; return True if present."""
+    def _inspect_and_validate_container(self, container_name: str) -> dict[str, Any] | None:
+        """Inspect a container and validate its Compose project label when present."""
         inspect_data = self._backend.inspect_container(container_name)
         if inspect_data is None:
-            return False
+            return None
         _validate_project_label(container_name, inspect_data)
-        return True
+        return inspect_data
 
     def _wait_for_stage_healthy(self, stage: tuple[str, ...]) -> None:
         """Poll containers in a stage until all report ``healthy`` (or timeout)."""
@@ -557,8 +557,13 @@ class ServiceController:
                 )
             time.sleep(self._health_poll_seconds)
 
-    def _start_group_unlocked(self, group: ServiceGroup, dry_run: bool) -> list[str]:
-        """Start one group in staged order."""
+    def _start_group_unlocked(
+        self,
+        group: ServiceGroup,
+        dry_run: bool,
+        only_if_needed: bool = False,
+    ) -> list[str]:
+        """Start one group in staged order, optionally skipping already-running containers."""
         actions: list[str] = []
         for stage_index, stage in enumerate(group.start_stages):
             present_containers: list[str] = []
@@ -566,11 +571,16 @@ class ServiceController:
                 if dry_run:
                     actions.append(f"start {container_name}")
                     continue
-                if not self._ensure_container_ready_for_action(container_name):
+                inspect_data = self._inspect_and_validate_container(container_name)
+                if inspect_data is None:
                     raise ControlError(
                         f"Container '{container_name}' does not exist yet. "
                         "Run 'python start_services.py' first to create stack containers."
                     )
+                if only_if_needed and _extract_container_state(inspect_data)["running"]:
+                    actions.append(f"already running {container_name}")
+                    present_containers.append(container_name)
+                    continue
                 self._backend.start_container(container_name)
                 actions.append(f"started {container_name}")
                 present_containers.append(container_name)
@@ -584,16 +594,25 @@ class ServiceController:
                 self._wait_for_stage_healthy(tuple(present_containers))
         return actions
 
-    def _stop_group_unlocked(self, group: ServiceGroup, dry_run: bool) -> list[str]:
-        """Stop one group in reverse staged order."""
+    def _stop_group_unlocked(
+        self,
+        group: ServiceGroup,
+        dry_run: bool,
+        only_if_needed: bool = False,
+    ) -> list[str]:
+        """Stop one group in reverse staged order, optionally skipping stopped containers."""
         actions: list[str] = []
         for stage in group.stop_stages:
             for container_name in stage:
                 if dry_run:
                     actions.append(f"stop {container_name}")
                     continue
-                if not self._ensure_container_ready_for_action(container_name):
+                inspect_data = self._inspect_and_validate_container(container_name)
+                if inspect_data is None:
                     actions.append(f"skipped missing {container_name}")
+                    continue
+                if only_if_needed and not _extract_container_state(inspect_data)["running"]:
+                    actions.append(f"already stopped {container_name}")
                     continue
                 self._backend.stop_container(
                     container_name, timeout_seconds=self._stop_timeout_seconds
@@ -652,9 +671,13 @@ class ServiceController:
             if apply_desired:
                 for group_name, group in SERVICE_GROUPS.items():
                     if desired[group_name]:
-                        actions.extend(self._start_group_unlocked(group, dry_run=dry_run))
+                        actions.extend(
+                            self._start_group_unlocked(group, dry_run=dry_run, only_if_needed=True)
+                        )
                     else:
-                        actions.extend(self._stop_group_unlocked(group, dry_run=dry_run))
+                        actions.extend(
+                            self._stop_group_unlocked(group, dry_run=dry_run, only_if_needed=True)
+                        )
 
             if dry_run:
                 return {
@@ -837,7 +860,45 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("DOCKER_PROXY_URL", DEFAULT_PROXY_URL),
         help=f"Docker socket proxy base URL (default: {DEFAULT_PROXY_URL}).",
     )
+    serve_parser.add_argument(
+        "--reconcile-on-start",
+        action="store_true",
+        default=os.environ.get("RECONCILE_ON_START", "").strip().lower() in {"1", "true", "yes"},
+        help="Reconcile Docker containers to the saved desired state when the API server boots.",
+    )
     return parser
+
+
+def reconcile_on_startup(
+    controller: ServiceController,
+    *,
+    max_attempts: int = 10,
+    retry_delay_seconds: float = 3.0,
+) -> bool:
+    """Reconcile optional containers to saved ``desired`` state with retries on boot.
+
+    Returns ``True`` when reconciliation succeeds, or ``False`` if all retries fail.
+    """
+    for attempt in range(1, max_attempts + 1):
+        try:
+            snapshot = controller.sync(apply_desired=True, updated_by="startup-reconcile")
+            changed = [
+                item
+                for item in snapshot.get("actions", [])
+                if item.startswith(("started ", "stopped "))
+            ]
+            summary = ", ".join(changed) if changed else "all groups already match saved state"
+            sys.stdout.write(f"[stack-control] Startup reconcile complete: {summary}\n")
+            sys.stdout.flush()
+            return True
+        except ControlError as exc:
+            sys.stderr.write(
+                f"[stack-control] Startup reconcile attempt {attempt}/{max_attempts} failed: {exc}\n"
+            )
+            sys.stderr.flush()
+            if attempt < max_attempts:
+                time.sleep(retry_delay_seconds)
+    return False
 
 
 def _print_result(payload: dict[str, Any], as_json: bool) -> None:
@@ -868,9 +929,17 @@ def main(argv: list[str] | None = None) -> int:
             server = ThreadingHTTPServer((args.host, args.port), make_api_handler(controller))
             sys.stdout.write(
                 f"[stack-control] Listening on http://{args.host}:{args.port} "
-                f"(proxy={args.proxy_url}, state={args.state_file})\n"
+                f"(proxy={args.proxy_url}, state={args.state_file}, "
+                f"reconcile_on_start={args.reconcile_on_start})\n"
             )
             sys.stdout.flush()
+            if args.reconcile_on_start:
+                threading.Thread(
+                    target=reconcile_on_startup,
+                    args=(controller,),
+                    name="startup-reconcile",
+                    daemon=True,
+                ).start()
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

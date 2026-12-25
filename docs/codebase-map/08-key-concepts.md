@@ -23,7 +23,7 @@
 ## 6. Independent Optional Service Control
 - `manage_services.py` manages four memory-intensive optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`) plus `all` without modifying `docker-compose.yml` or `.env`.
 - `langfuse` uses staged startup (stage 1: `langfuse-postgres`, `langfuse-clickhouse`, `langfuse-minio` -> wait up to `90` s for `healthy` -> stage 2: `langfuse-web`, `langfuse-worker`) and reverse-order shutdown (`15` s timeout).
-- State is persisted atomically in `dashboard/state/services-state.json` (gitignored) with both `desired` and live Docker `status`, enabling drift detection (`in_sync`) after Docker Desktop restarts services configured with `restart: always`.
+- State is persisted atomically in `dashboard/state/services-state.json` (gitignored) with both `desired` and live Docker `status`. In private mode, `docker-compose.override.private.yml` overrides `restart: unless-stopped` on `neo4j`, `langfuse-web`, `langfuse-worker`, `clickhouse`, and `minio`, and `stack-control` enables `RECONCILE_ON_START=true` to guarantee Docker restarts match the saved configuration.
 
 ## 7. `NODES_EXCLUDE=[]` Security Trade-off
 - `docker-compose.yml:32` sets `NODES_EXCLUDE=[]` in `x-n8n` to re-enable `LocalFileTrigger` and `ExecuteCommand` nodes (disabled by default in n8n v2+) so workflows can interact with `/data/shared` (`docker-compose.yml:113`).

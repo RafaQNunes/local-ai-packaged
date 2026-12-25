@@ -23,26 +23,31 @@ services:
       - 127.0.0.1:6334:6334
 
   neo4j:
+    restart: unless-stopped
     ports:
       - 127.0.0.1:7473:7473
       - 127.0.0.1:7474:7474
       - 127.0.0.1:7687:7687
 
   langfuse-worker:
+    restart: unless-stopped
     ports:
       - 127.0.0.1:3030:3030
 
   langfuse-web:
+    restart: unless-stopped
     ports:
       - 127.0.0.1:3000:3000
 
   clickhouse:
+    restart: unless-stopped
     ports:
       - 127.0.0.1:8123:8123
       - 127.0.0.1:9000:9000
       - 127.0.0.1:9009:9009
 
   minio:
+    restart: unless-stopped
     ports:
       - 127.0.0.1:9010:9000
       - 127.0.0.1:9011:9001
@@ -130,6 +135,7 @@ services:
       - DOCKER_PROXY_URL=http://docker-socket-proxy:2375
       - STATE_FILE=/state/services-state.json
       - CONTROL_PORT=8095
+      - RECONCILE_ON_START=true
     volumes:
       - ./manage_services.py:/app/manage_services.py:ro
       - ./dashboard/state:/state:rw

@@ -66,7 +66,7 @@ python manage_services.py sync --apply-desired   # Reconcile Docker to saved des
 - In `--environment private`, `docker-compose.override.private.yml` adds `docker-socket-proxy` (restricted to container inspect/start/stop on an internal network) and `stack-control` (`python manage_services.py serve`), enabling individual **Start/Stop**, **Start All**, **Stop All**, **Sync**, and **Apply Saved** controls directly in the Dashboard (`http://localhost:8090`).
 - In `--environment public`, neither `docker-socket-proxy`, `stack-control`, nor `/api/control/*` is deployed, and the Dashboard hides the control panel automatically.
 - Runtime state is persisted locally in `dashboard/state/services-state.json` (gitignored).
-- Note: because `docker-compose.yml` is intentionally left untouched, services configured with `restart: always` (`neo4j`, `langfuse-*`, `clickhouse`, `minio`) may auto-start after a Docker Desktop / OS reboot; run `python manage_services.py sync --apply-desired` (or click **Apply Saved** in the Dashboard) to restore your saved state.
+- In `--environment private`, `docker-compose.override.private.yml` overrides `restart: unless-stopped` on `neo4j`, `langfuse-web`, `langfuse-worker`, `clickhouse`, and `minio` (keeping `docker-compose.yml` untouched) and sets `RECONCILE_ON_START=true` on `stack-control` so disabled services stay stopped and enabled services start to match `dashboard/state/services-state.json` across Docker restarts.
 
 ### What’s included
 

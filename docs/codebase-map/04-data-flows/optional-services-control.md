@@ -78,7 +78,7 @@ sequenceDiagram
 | Stage 1 healthcheck timeout (> 90 s) for `langfuse` | Raises `ControlError` listing pending containers | `langfuse-web`/`worker` are not started; error reported |
 | `docker-socket-proxy` unreachable from `stack-control` | Catches `HTTPException`/`TimeoutError`/`OSError`, raises `ControlError` | API returns `502 Bad Gateway`; Dashboard shows toast error |
 | Corrupt or missing `services-state.json` | `load_state_file()` falls back to all `desired: true` | Defaults cleanly on next snapshot write |
-| `restart: always` restarts stopped containers after Docker reboot | `docker-compose.yml` is unmodified | `sync` / status detects `in_sync: false` (`drift`); Dashboard shows **Apply Saved** button |
+| `restart: always` restarts stopped containers after Docker reboot | `docker-compose.override.private.yml` overrides all 5 (`neo4j`, `langfuse-web`, `langfuse-worker`, `clickhouse`, `minio`) to `restart: unless-stopped`, and `stack-control` runs `reconcile_on_startup()` on boot when `RECONCILE_ON_START=true` | Stopped groups stay stopped across Docker/OS restarts and match `services-state.json` |
 | Public mode (`--environment public`) | `docker-socket-proxy`, `stack-control`, and `private-control.caddy` are not mounted/deployed | `/api/control/status` is absent; Dashboard hides the Optional Services panel |
 
 ## What is NOT in this flow
@@ -90,7 +90,7 @@ sequenceDiagram
 
 ## Observations — [INFERRED, not verified at runtime]
 
-- **Drift recovery on reboot**: Because `neo4j`, `langfuse-worker`, `langfuse-web`, `clickhouse`, and `minio` use `restart: always` in `docker-compose.yml`, rebooting Docker Desktop can bring them back online while `desired` remains `false`; `sync --apply-desired` (or **Apply Saved**) reconciles them.
+- **Two-layer restart persistence**: `docker-compose.override.private.yml` sets `restart: unless-stopped` on `neo4j`, `langfuse-web`, `langfuse-worker`, `clickhouse`, and `minio` (keeping `docker-compose.yml` untouched), and `stack-control` runs a retry-tolerant `reconcile_on_startup()` thread (`RECONCILE_ON_START=true`) so Docker restarts always converge to `dashboard/state/services-state.json`.
 - **Zero-build container image**: `stack-control` mounts `./manage_services.py` read-only into stock `python:3.12-alpine`, avoiding custom Docker builds at the cost of pulling the image on first private boot.
 
 ## Where the trace stops
