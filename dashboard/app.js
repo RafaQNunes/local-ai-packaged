@@ -32,7 +32,7 @@
           configKey: "webui",
           localUrl: "http://localhost:8080",
           internalDns: "http://open-webui:8080",
-          description: "Chat interface for local Ollama models and n8n agents.",
+          description: "Chat interface for local Ollama models.",
           icon: "chat",
         },
         {

@@ -1,26 +1,50 @@
 # Key Concepts
 
-- **Unified Compose Project (`localai`)**: Both root `docker-compose.yml` and the sparse-cloned `supabase/docker/docker-compose.yml` run under `-p localai` so they share a single Docker network and appear together in Docker Desktop.
-- **Dual-Database Split**:
-  - `db` (Supabase Postgres + `pgvector`) stores Supabase schemas, n8n internal state (`DB_POSTGRESDB_HOST=db`), chat memory, and RAG tables.
-  - `postgres` (`postgres:17`) is dedicated strictly to **Langfuse v3**.
-  - Both read `${POSTGRES_PASSWORD}` from `.env`, which must never contain `@`, `%`, `:`, or `/`.
-- **Shared Redis (`valkey:8-alpine`)**: `redis:6379` serves both Langfuse and SearXNG (`searxng/settings-base.yml:10-11`).
-- **Private vs Public Environments**:
-  - `--environment private` adds `docker-compose.override.private.yml` to expose `127.0.0.1` ports directly.
-  - `--environment public` adds `docker-compose.override.public.yml` (and `docker-compose.override.public.supabase.yml` for Supabase), resetting Supabase ports to `null` so only Caddy (`:80`, `:443`) is exposed.
-- **Internal Docker DNS**: Services inside the stack communicate using container/service names (`http://ollama:11434`, `http://n8n:5678`, `http://qdrant:6333`, `db:5432`), never `localhost`.
-- **Ollama Hardware Profiles**: Selected via `--profile` (`cpu`, `gpu-nvidia`, `gpu-amd`, `none`). Each profile pairs an Ollama server with an init container (`ollama-pull-llama-*`) that pulls `gemma4:e2b` and `bge-m3`.
+## 1. Dual Postgres + Embedded SQLite
+- **`db`**: Supabase Postgres, also used as `n8n`'s database (`DB_TYPE=postgresdb`, `DB_POSTGRESDB_HOST=db`, `DB_POSTGRESDB_DATABASE=postgres`, `docker-compose.yml:21-25`).
+- **`postgres`**: Dedicated `postgres:${POSTGRES_VERSION:-17}` container for Langfuse v3 only (`docker-compose.yml:334-350`), mapped to `127.0.0.1:5433` in private mode (`docker-compose.override.private.yml:47-49`).
+- **Langflow SQLite**: `langflow` stores state in `/app/langflow/langflow.db` (`docker-compose.yml:72`), not in either Postgres container.
 
-## Follow one real request (optional archived Open WebUI -> n8n pipe)
+## 2. Immutable Secrets & URI-Safe `POSTGRES_PASSWORD`
+- `ENCRYPTION_KEY` must match `^[0-9a-fA-F]{64}$` (`start_services.py:87-94`).
+- `POSTGRES_PASSWORD` must not contain `@`, `%`, `:`, or `/` because it is interpolated raw into `DATABASE_URL` URIs (`docker-compose.yml:203`, `start_services.py:96-102`).
+- Secrets (`POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`) must not be rotated after first boot (`AGENTS.md`).
+
+## 3. Shared Redis / Valkey (Unauthenticated)
+- `redis` (`docker.io/valkey/valkey:8-alpine`, `docker-compose.yml:352-376`) serves both Langfuse v3 (`REDIS_AUTH` empty by default, line `242`) and SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`). Enabling `--requirepass` requires updating both.
+
+## 4. Internal Docker DNS
+- Services communicate inside the `localai` network using Compose service names (`http://ollama:11434`, `http://kong:8000`, `http://n8n:5678`, `http://qdrant:6333`, `http://langfuse-web:3000`, `db:5432`), never `localhost`.
+
+## 5. Private vs. Public Environments
+- `private` (default): `docker-compose.override.private.yml` exposes service ports on `127.0.0.1`. `DASHBOARD_PORT` defaults to `8090`.
+- `public`: `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` apply `ports: !reset null` to `analytics`, `kong`, and `supavisor`; `start_services.py:104-133` warns (does not fail) on unsafe `LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, or `LETSENCRYPT_EMAIL`.
+
+## 6. `NODES_EXCLUDE=[]` Security Trade-off
+- `docker-compose.yml:32` sets `NODES_EXCLUDE=[]` in `x-n8n` to re-enable `LocalFileTrigger` and `ExecuteCommand` nodes (disabled by default in n8n v2+) so workflows can interact with `/data/shared` (`docker-compose.yml:113`).
+
+## 7. Known Doc-vs-Code Conflicts
+| Topic | Documentation claim | Actual implementation |
+| :--- | :--- | :--- |
+| Default Ollama models | `README.md:332-334`: `qwen2.5:7b-instruct-q4_K_M`, `nomic-embed-text` | `docker-compose.yml:59`: `gemma4:e2b`, `bge-m3` |
+| Default Dashboard port | `.env.example:19`: `http://localhost` (port `80`) | `docker-compose.override.private.yml:4`, `docker-compose.yml:159,167`, `README.md:53`: `8090` |
+| Caddy ports `:8001`–`:8008` | `.env.example:20,100`: Caddy listens locally on `:8001`–`:8008` | Default site labels exist (`docker-compose.yml:168-175`), but host ports `8001`–`8008` are not published |
+| `public` mode "all ports closed" | `README.md:273,296`: only `80` and `443` exposed | Override resets only `analytics`, `kong`, `supavisor`; other services rely on base `expose:` (upstream Supabase compose unverified) |
+
+## Follow one real request
+
+**Operator checks stack health from the browser (private mode):**
 
 ```text
-User sends message in Open WebUI (:8080)
-→ Open WebUI invokes Pipe.pipe() (if archive/n8n_pipe.py was manually installed)
-→ extract_event_info() reads chat_id from __event_emitter__.__closure__
-→ asyncio.to_thread(requests.post, "http://n8n:5678/webhook/...", json={sessionId, chatInput})
-→ n8n workflow processes request (optionally calling ollama:11434, qdrant:6333, searxng:8080, db:5432)
-→ n8n returns HTTP 200 JSON {output: "..."}
-→ Pipe.pipe() appends assistant message to body["messages"] and returns response
-→ Open WebUI renders assistant reply
+Browser opens http://localhost:8090/
+-> docker-compose.override.private.yml (127.0.0.1:8090 -> caddy:8090)
+-> Caddyfile:7-17 ({$DASHBOARD_HOSTNAME} -> /srv/dashboard/index.html)
+-> dashboard/index.html loads styles.css & app.js
+-> dashboard/app.js:681 init() -> loadConfig() -> GET /config.json (1500 ms timeout)
+-> Caddyfile:8-12 returns 9 interpolated .env hostnames (no-store)
+-> dashboard/app.js:700-701 selects "local" mode (no public hostnames)
+-> renderServices() renders 10 cards from SERVICE_GROUPS
+-> User clicks "Check Status" -> checkAllStatuses()
+-> Promise.all(probeUrl(target.probeUrl, 2200)) with mode: "no-cors"
+-> Status chips update to "Reachable" or "Unreachable"
 ```

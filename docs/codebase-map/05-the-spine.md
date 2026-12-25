@@ -1,15 +1,16 @@
 # The Spine
 
-If you only have one hour to understand MyHub (`localai`), read these files in order:
+> If you only have one hour to understand this repository, these are the 10 files to read.
 
-| # | Path | Responsibility | Why it matters |
-| :--- | :--- | :--- | :--- |
-| 1 | `AGENTS.md` | Authoritative repo guide & port table | Summarizes dual-DB rules, guardrails, and corrections vs legacy README. |
-| 2 | `start_services.py` | CLI bootstrap, upgrade, & preflight script | Shows how `.env`, Supabase sparse-clone, SearXNG first-run, and Compose startup are orchestrated. |
-| 3 | `docker-compose.yml` | Core stack topology | Defines all 13 services, 12 volumes, Ollama profiles, and `include: ./supabase/docker/docker-compose.yml`. |
-| 4 | `docker-compose.override.private.yml` | Localhost port bindings | Authoritative source of private `127.0.0.1` ports for local development. |
-| 5 | `Caddyfile` | Reverse proxy & `/config.json` endpoint | Maps public hostnames and internal `:8001`–`:8008` blocks; exposes runtime config to the dashboard. |
-| 6 | `dashboard/app.js` | Static landing portal logic | Zero-dependency UI that auto-detects Local vs Online mode and probes service reachability. |
-| 7 | `searxng/settings-base.yml` | SearXNG base template | Shows the shared `redis://redis:6379/0` coupling with Langfuse. |
-
-> **Archived / optional**: `archive/n8n_pipe.py` (git-ignored) was removed from the active spine because Open WebUI talks directly to Ollama by default; keep it in mind only if you manually enable an Open WebUI -> n8n webhook pipe.
+| # | Path | Responsibility | Why it matters | What it connects to | Understand before reading |
+| :---: | :--- | :--- | :--- | :--- | :--- |
+| 1 | [start_services.py](../../start_services.py) | Host CLI bootstrapper (`585` lines) | Single supported boot/upgrade/preflight entrypoint; enforces secret constraints, clones Supabase, mutates `docker-compose.yml`, and launches both Compose stacks. | `.env`, `supabase/docker/`, `searxng/settings.yml`, `docker-compose.yml`, override files | Basic Python `subprocess`, Docker Compose profiles and `-p` project names |
+| 2 | [docker-compose.yml](../../docker-compose.yml) | Main stack topology (`445` lines) | Defines every non-Supabase service, volume, healthcheck, resource limit, YAML anchor (`x-n8n`, `x-ollama`, `x-init-ollama`), and `include:` for Supabase. | `supabase/docker/docker-compose.yml`, `Caddyfile`, `dashboard/`, `searxng/`, `neo4j/`, `shared/` | Docker Compose `include:`, profiles, anchors (`&`/`<<: *`), and `cap_drop` |
+| 3 | [Caddyfile](../../Caddyfile) | Reverse proxy & `/config.json` responder (`115` lines) | Controls public TLS/routing, exposes `/config.json` to the dashboard, and keeps auth-less services (`ollama`, `searxng`) commented out by default. | `.env` hostname vars, `dashboard/`, `caddy-addon/*.conf`, internal Docker DNS targets | Caddy site blocks, ACME TLS, and `handle` ordering |
+| 4 | [docker-compose.override.private.yml](../../docker-compose.override.private.yml) | Localhost port bindings (`70` lines) | Determines every `127.0.0.1:<port>` host binding used in default `--environment private` mode (including `DASHBOARD_PORT:-8090` and `minio` `9010`/`9011`). | `docker-compose.yml`, `dashboard/app.js` `localUrl` values | Compose multi-file merging behavior |
+| 5 | [docker-compose.override.public.yml](../../docker-compose.override.public.yml) | Public port reset (`9` lines) | Strips host port bindings (`ports: !reset null`) from `analytics`, `kong`, and `supavisor` when deployed publicly. | `docker-compose.yml` (via `include:`), `start_services.py:244-308` | Compose `!reset null` merge directive |
+| 6 | [docker-compose.override.public.supabase.yml](../../docker-compose.override.public.supabase.yml) | Public Supabase port reset (`9` lines) | Byte-for-byte duplicate of #5, passed specifically to `supabase/docker/docker-compose.yml` during stage 1 of `start_services.py`. | `supabase/docker/docker-compose.yml`, `start_services.py:280-290` | Same as #5 |
+| 7 | [.env.example](../../.env.example) | Configuration & secret template (`288` lines) | Canonical inventory of required secrets, hostname vars, Supabase storage stubs, Ollama multi-GPU flags, and optional Langflow auth settings. | `.env`, `supabase/docker/.env`, `docker-compose.yml`, `Caddyfile`, `start_services.py` | Which secrets are immutable after first boot |
+| 8 | [dashboard/app.js](../../dashboard/app.js) | Static landing page logic (`708` lines) | Holds the `SERVICE_GROUPS` catalog, `/config.json` loader, auto Local/Online mode detection, `no-cors` health probe logic, filtering, and clipboard fallback. | `dashboard/index.html`, `Caddyfile:8-12`, all 10 service URLs | Browser `no-cors` opaque response limits |
+| 9 | [dashboard/index.html](../../dashboard/index.html) | Landing page markup (`100` lines) | Defines DOM mount points (`#services-container`, `#commands-list`, `#dns-list`, `#toast`) and documents offline `file://` usage. | `dashboard/app.js`, `dashboard/styles.css` | None |
+| 10 | [searxng/settings-base.yml](../../searxng/settings-base.yml) | SearXNG seed config (`15` lines) | Source template for `searxng/settings.yml`; hardcodes `redis://redis:6379/0` and the `"ultrasecretkey"` placeholder replaced at first boot. | `searxng/settings.yml`, `start_services.py:311-361`, `redis` container | None |

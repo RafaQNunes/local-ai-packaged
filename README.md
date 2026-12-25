@@ -29,11 +29,7 @@ These are already included in the `.env.example`, so if you are setting up for t
 
 - [Original Local AI Starter Kit](https://github.com/n8n-io/self-hosted-ai-starter-kit) by the n8n team
 
-- Download my N8N + OpenWebUI integration [directly on the Open WebUI site.](https://openwebui.com/f/coleam/n8n_pipe/) (more instructions below)
-
-- [Architecture & codebase map](docs/codebase-map/INDEX.md) — system diagrams, data flows, and key files
-
-- [Application map & runbooks](docs/APPLICATION_MAP.md) — service mappings, backup, and upgrade procedures
+- [Architecture & codebase map](docs/codebase-map/INDEX.md) — system diagrams, data flows, key files, immutable secrets, and backup/upgrade commands
 
 - [WSL 2 config example](docs/.wslconfig.example) — sample memory/resource limits for Docker Desktop on Windows
 
@@ -93,6 +89,7 @@ Before you begin, make sure you have the following software installed:
 ## Installation
 
 Clone the repository and navigate to the project directory:
+
 ```bash
 git clone -b stable https://github.com/coleam00/local-ai-packaged.git
 cd local-ai-packaged
@@ -102,6 +99,7 @@ Before running the services, you need to set up your environment variables for S
 
 1. Make a copy of `.env.example` and rename it to `.env` in the root directory of the project
 2. Set the following required environment variables:
+
    ```bash
    ############
    # N8N Configuration
@@ -150,6 +148,7 @@ Before running the services, you need to set up your environment variables for S
 > Make sure to generate secure random values for all secrets. Never use the example values in production.
 
 3. Set the following environment variables if deploying to production (`--environment public`), otherwise leave commented:
+
    ```bash
    ############
    # Caddy Config
@@ -174,7 +173,7 @@ Before running the services, you need to set up your environment variables for S
    # Optional (commented out in Caddyfile by default because they have no built-in auth):
    # OLLAMA_HOSTNAME=ollama.yourdomain.com
    # SEARXNG_HOSTNAME=searxng.yourdomain.com
-   ```   
+   ```
 
 ---
 
@@ -201,11 +200,13 @@ python start_services.py --profile gpu-amd
 If you're using a Mac with an M1 or newer processor, you can't expose your GPU to the Docker instance, unfortunately. There are two options in this case:
 
 1. Run the starter kit fully on CPU:
+
    ```bash
    python start_services.py --profile cpu
    ```
 
 2. Run Ollama on your Mac for faster inference, and connect to that from the n8n instance:
+
    ```bash
    python start_services.py --profile none
    ```
@@ -220,11 +221,11 @@ If you're running Ollama locally on your Mac (not in Docker, via `--profile none
 OLLAMA_BASE_URL=http://host.docker.internal:11434
 ```
 
-Additionally, after you see "Editor is now accessible via: http://localhost:5678/":
+Additionally, after you see "Editor is now accessible via: <http://localhost:5678/>":
 
-1. Head to http://localhost:5678/home/credentials
+1. Head to <http://localhost:5678/home/credentials>
 2. Click on "Local Ollama service"
-3. Change the base URL to "http://host.docker.internal:11434/"
+3. Change the base URL to "<http://host.docker.internal:11434/>"
 
 ### For everyone else
 
@@ -233,16 +234,20 @@ python start_services.py --profile cpu
 ```
 
 ### The environment argument
+
 The **start_services.py** script offers the possibility to pass one of two options for the environment argument, **private** (default environment) and **public**:
 
 - **private:** you are deploying the stack in a safe environment, hence a lot of ports can be made accessible without having to worry about security
 - **public:** the stack is deployed in a public environment, which means the attack surface should be made as small as possible. All ports except for 80 and 443 are closed
 
 The stack initialized with
+
 ```bash
    python start_services.py --profile gpu-nvidia --environment private
    ```
+
 equals the one initialized with
+
 ```bash
    python start_services.py --profile gpu-nvidia
    ```
@@ -278,11 +283,10 @@ to the IP address of your cloud instance.
 
    For example, A record to point n8n to [cloud instance IP] for n8n.yourdomain.com
 
-
 **NOTE**: If you are using a cloud machine without the "docker compose" command available by default, such as a Ubuntu GPU instance on DigitalOcean, run these commands before running start_services.py:
 
 - `DOCKER_COMPOSE_VERSION=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | grep 'tag_name' | cut -d'"' -f4)`
-- sudo curl -L "https://github.com/docker/compose/releases/download/${DOCKER_COMPOSE_VERSION}/docker-compose-linux-x86_64" -o /usr/local/bin/docker-compose
+- sudo curl -L "<https://github.com/docker/compose/releases/download/${DOCKER_COMPOSE_VERSION}/docker-compose-linux-x86_64>" -o /usr/local/bin/docker-compose
 - sudo chmod +x /usr/local/bin/docker-compose
 - sudo mkdir -p /usr/local/lib/docker/cli-plugins
 - sudo ln -s /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
@@ -313,12 +317,12 @@ to get started.
 2. Optionally import a workflow from the local git-ignored `archive/n8n/backup/workflows/` folder (see [Importing Starter Workflows](#importing-starter-workflows)), then open it from your workflow list.
 3. Create credentials for every service:
    
-   Ollama URL: http://ollama:11434
+   Ollama URL: <http://ollama:11434>
 
    Postgres (through Supabase): use DB, username, and password from .env. IMPORTANT: Host is 'db'
    Since that is the name of the service running Supabase
 
-   Qdrant URL: http://qdrant:6333 (API key can be whatever since this is running locally)
+   Qdrant URL: <http://qdrant:6333> (API key can be whatever since this is running locally)
 
    Google Drive: Follow [this guide from n8n](https://docs.n8n.io/integrations/builtin/credentials/google/).
    Don't use localhost for the redirect URI, just use another domain you have, it will still work!
@@ -332,10 +336,7 @@ to get started.
 You’ll only have to do this once. You are NOT creating an account with Open WebUI in the 
 setup here, it is only a local account for your instance!
 8. *(Optional)* Go to Workspace -> Functions -> Add Function -> Give name + description then paste in
-the code from the local git-ignored `archive/n8n_pipe.py` (only needed if you want to chat with an n8n workflow inside Open WebUI instead of n8n's built-in chat UI).
-
-   The function is also [published here on Open WebUI's site](https://openwebui.com/f/coleam/n8n_pipe/).
-
+the code [published here on Open WebUI's site](https://openwebui.com/f/coleam/n8n_pipe/). (only needed if you want to chat with an n8n workflow inside Open WebUI instead of n8n's built-in chat UI).
 9. Click on the gear icon and set the `n8n_url` to the internal Docker webhook URL for your workflow (e.g., `http://n8n:5678/webhook/<webhook-id>`).
 10. Toggle the function on and now it will be available in your model dropdown in the top left! 
 
@@ -472,6 +473,7 @@ x-n8n: &service-n8n
 ```
 
 If you want to disable them again, remove or comment out `- NODES_EXCLUDE=[]` and restart the `n8n` container:
+
 ```bash
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <your-profile> up -d n8n
 ```

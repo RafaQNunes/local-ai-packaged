@@ -1,57 +1,59 @@
-# TL;DR — MyHub (`localai`)
+# TL;DR
 
-MyHub is a unified self-hosted AI development stack orchestrated with Docker Compose under project name `localai` (`docker-compose.yml`, `start_services.py`). It combines **Supabase** (sparse-cloned into `./supabase/docker/docker-compose.yml`), **Ollama** (multi-profile CPU / NVIDIA GPU / AMD ROCm), **n8n**, **Open WebUI**, **Langflow**, **Qdrant**, **Neo4j**, **SearXNG**, **Langfuse v3** (web + worker + dedicated Postgres, ClickHouse, MinIO), a shared **Redis/Valkey** instance, and **Caddy** serving both reverse-proxy routes and a static landing dashboard (`dashboard/`).
+## What This Repository Does
 
-## Detected Archetype
+MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code development stack (based on `coleam00/local-ai-packaged` and `n8n-io/self-hosted-ai-starter-kit`). It combines a sparse-cloned **Supabase** stack (Postgres + pgvector, Kong, Auth, Storage, Studio, Supavisor) with **Ollama** (local LLM/embedding inference), **n8n** (workflow automation), **Open WebUI** (chat UI), **Langflow** (visual RAG/agent builder), **Qdrant** (vector DB), **Neo4j** (knowledge graph), **SearXNG** (metasearch), **Langfuse v3** (observability backed by Postgres, ClickHouse, MinIO, and Redis/Valkey), and **Caddy** (reverse proxy + static `dashboard/` landing page).
 
-**Infrastructure as Code / Docker Compose Stack** combined with **Operational CLI Orchestrator** (`start_services.py`) and **Static Frontend Dashboard** (`dashboard/`). Optional upstream integration artifacts (`n8n_pipe.py`, `n8n-tool-workflows/`, `n8n/backup/workflows/`, `assets/n8n-demo.gif`, `.github/ISSUE_TEMPLATE/`) were moved out of the tracked repo into the git-ignored `archive/` folder.
+## Detected Archetypes
 
-Evidence:
-- `docker-compose.yml:1-2` includes `./supabase/docker/docker-compose.yml` and defines 13 core services, 12 named volumes, and 6 profile-scoped Ollama services.
-- `start_services.py:514-581` parses CLI flags (`--profile`, `--environment`, `--update-supabase`, `--upgrade`, `--check`) to validate `.env`, clone/update Supabase, configure SearXNG, and orchestrate Compose startup.
-- `dashboard/index.html` and `dashboard/app.js` implement a zero-dependency static SPA served by Caddy at `/srv/dashboard` with `/config.json` auto-detection.
-- `archive/n8n_pipe.py:26-148` (git-ignored, optional) implements an Open WebUI `Pipe` class bridging chat messages to n8n webhooks if manually installed in Open WebUI.
+- **Infrastructure as Code / Docker Compose Orchestration** (`CONFIRMED`): `docker-compose.yml` (including `./supabase/docker/docker-compose.yml`), `docker-compose.override.private.yml`, `docker-compose.override.public.yml`, `docker-compose.override.public.supabase.yml`, `Caddyfile`, and `searxng/settings-base.yml`. Tracing strategy: resource/service dependencies and environment blast radius.
+- **CLI Bootstrapper** (`CONFIRMED`): `start_services.py` (585 lines, stdlib-only Python). Tracing strategy: CLI flags -> validation -> file side effects -> subprocess Compose commands.
+- **Static Frontend Application** (`CONFIRMED`): `dashboard/index.html` (100 lines), `dashboard/app.js` (708 lines), `dashboard/styles.css` (656 lines). Tracing strategy: DOM load -> `/config.json` fetch -> state resolution -> render and on-demand `no-cors` health probes.
 
 ## Major Domains
 
-| Domain | Primary Files / Services |
-| :--- | :--- |
-| Orchestration & Lifecycle | `start_services.py`, `docker-compose.yml`, `docker-compose.override.private.yml`, `docker-compose.override.public.yml`, `docker-compose.override.public.supabase.yml` |
-| Reverse Proxy & Portal | `Caddyfile`, `caddy-addon/`, `dashboard/` (`index.html`, `app.js`, `styles.css`) |
-| AI & Agent Interfaces | `open-webui`, `n8n`, `langflow`, `ollama-*` (optional archived extras in git-ignored `archive/`: `n8n_pipe.py`, `n8n-tool-workflows/`, `n8n/backup/workflows/`) |
-| Data, Vector & Graph Stores | `supabase` (`db`, `kong`, `supavisor`, etc.), `qdrant`, `neo4j` |
-| Search & Shared Cache | `searxng`, `searxng/settings-base.yml`, `redis` (`valkey:8-alpine`) |
-| Observability & Object Storage | `langfuse-web`, `langfuse-worker`, `postgres` (dedicated), `clickhouse`, `minio` |
+1. **Orchestration & Bootstrap**: `start_services.py`, `docker-compose.yml`, `docker-compose.override.*.yml`, `.env.example` / `.env`.
+2. **Ingress Proxy & Landing Page**: `Caddyfile`, `caddy-addon/` (empty except `.gitkeep`), `dashboard/`.
+3. **AI & Agent Runtimes**: `ollama-{cpu,gpu,gpu-amd}`, `ollama-pull-llama-{cpu,gpu,gpu-amd}`, `n8n`, `open-webui`, `langflow`.
+4. **Data & Search**: `supabase/` (runtime sparse checkout), `qdrant`, `neo4j`, `searxng/`.
+5. **Observability & Storage (Langfuse v3)**: `langfuse-web`, `langfuse-worker`, `postgres` (`postgres:17`), `clickhouse`, `minio`, `redis` (`valkey:8-alpine`).
+6. **Legacy / Archived Artifacts (unwired)**: `archive/` (legacy n8n RAG workflow JSONs, tool workflow JSONs, `archive/n8n_pipe.py`, `archive/.github/`).
 
 ## Main Entry Points
 
-- **Stack bootstrap / upgrade / check**: `start_services.py` (`main()` at `start_services.py:514`)
-- **HTTP / HTTPS entrypoint**: `caddy` (`Caddyfile`), publishing host ports `80` and `443` (plus `127.0.0.1:${DASHBOARD_PORT:-8090}` in private mode)
-- **User landing page**: `dashboard/index.html` + `dashboard/app.js`
-- **Open WebUI -> n8n bridge (optional, archived)**: `archive/n8n_pipe.py` (`Pipe.pipe()` at `archive/n8n_pipe.py:76`, git-ignored; not mounted by Compose)
+- `start_services.py` — Primary host CLI (`--profile`, `--environment`, `--check`, `--upgrade`, `--update-supabase`).
+- `Caddyfile` — HTTP/HTTPS reverse proxy and dynamic `/config.json` endpoint (`:80`, `:443`, and `${DASHBOARD_PORT:-8090}`).
+- `dashboard/index.html` — Static landing page UI (served at `/srv/dashboard` or opened directly via `file://`).
 
 ## Primary Data Stores
 
-1. **Supabase Postgres (`db`)**: Stores Supabase schemas, n8n internal DB (`DB_POSTGRESDB_HOST=db` in `docker-compose.yml:22`), chat memory, and RAG tables.
-2. **Langfuse Postgres (`postgres`)**: Dedicated `postgres:17` instance (`docker-compose.yml:323-336`) exclusively for Langfuse v3.
-3. **ClickHouse (`clickhouse`)**: Langfuse trace/event analytics store (`docker-compose.yml:278-301`).
-4. **MinIO (`minio`)**: S3-compatible object storage for Langfuse events, media, and exports (`docker-compose.yml:303-321`).
-5. **Qdrant (`qdrant`)**: Vector database (`qdrant_storage` volume).
-6. **Neo4j (`neo4j`)**: Graph database (bind-mounted `./neo4j/*`).
-7. **Langflow SQLite (`langflow`)**: `sqlite:////app/langflow/langflow.db` inside named volume `langflow` (`docker-compose.yml:68,75`).
-8. **Redis / Valkey (`redis`)**: Shared cache/queue for Langfuse and SearXNG (`docker-compose.yml:338-358`, `searxng/settings-base.yml:10-11`).
+- **Supabase Postgres (`db`)**: Shared by Supabase services and `n8n` (`docker-compose.yml:21-25`).
+- **Langfuse Postgres (`postgres`, `postgres:17`)**: Dedicated to Langfuse v3 (`docker-compose.yml:334-350`).
+- **ClickHouse (`clickhouse`)**: Analytical trace store for Langfuse v3 (`docker-compose.yml:279-305`).
+- **MinIO (`minio`)**: S3-compatible object storage for Langfuse v3 bucket `langfuse` (`docker-compose.yml:307-332`).
+- **Langflow SQLite**: Embedded SQLite DB at `/app/langflow/langflow.db` (`docker-compose.yml:72`).
+- **Qdrant (`qdrant`)**: Vector database (`docker-compose.yml:115-123`).
+- **Neo4j (`neo4j`)**: Graph database with bind-mounted `./neo4j/{logs,config,data,plugins}` (`docker-compose.yml:125-145`).
+- **Redis / Valkey (`redis`, `valkey:8-alpine`)**: Shared cache/queue for Langfuse v3 and SearXNG (`docker-compose.yml:352-376`, `searxng/settings-base.yml:10-11`).
 
-## Biggest Areas of Complexity
+## Important External Services
 
-1. **Dual PostgreSQL servers sharing `${POSTGRES_PASSWORD}`** — `db` (Supabase + n8n) vs `postgres` (Langfuse).
-2. **Two-phase Compose startup with external sparse-cloned repo** — `start_services.py` clones `supabase/docker` and copies root `.env` into `supabase/docker/.env` before starting Supabase, waiting 10s, then starting the local AI stack.
-3. **Private vs Public override semantics** — Caddy handles public hostnames; `docker-compose.override.private.yml` binds `127.0.0.1` ports for local development, while public overrides reset Supabase ports to `null`.
-4. **First-run mutation of `docker-compose.yml`** — `start_services.py:362-436` toggles `searxng`'s `cap_drop: - ALL` block based on whether `./searxng/uwsgi.ini` exists.
+- **GitHub (`https://github.com/supabase/supabase.git`)**: Sparse-cloned (`docker/` only) on first boot by `start_services.py:136-163`.
+- **Docker Hub / GHCR**: Container images pulled for all services (`n8nio/n8n:latest`, `ollama/ollama:latest`, `ghcr.io/open-webui/open-webui:main`, `langflowai/langflow:latest`, `langfuse/langfuse{,-worker}:3`, etc.).
+- **Let's Encrypt / ZeroSSL**: Automatic ACME TLS via Caddy in `--environment public` when `LETSENCRYPT_EMAIL` is valid (`Caddyfile:1-4`, `start_services.py:128-134`).
+- **Upstream Search Engines**: Queried dynamically by `searxng` (configured via `use_default_settings: true`).
 
-## If you remember only 5 things
+## Key Architectural Observations & Complexity
 
-1. **Always start via `start_services.py`** (use `--check` for read-only preflight); raw `docker compose` fails if `./supabase/` hasn't been cloned or if you omit the matching override file.
-2. **Two separate Postgres servers exist** (`db` for Supabase/n8n, `postgres` for Langfuse) and **never** put `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD`.
-3. **Container-to-container calls must use internal Docker DNS** (`http://ollama:11434`, `http://n8n:5678`, `http://qdrant:6333`, `db:5432`), never `localhost`.
-4. **Open WebUI is on `:8080`, Langfuse is on `:3000`, Supabase Kong is on `:8000`, and the Dashboard is on `:8090`** in private mode.
-5. **Redis (`valkey:8-alpine`) is shared by Langfuse and SearXNG** with no auth by default — changing auth requires updating both `REDIS_AUTH` and `searxng/settings-base.yml`.
+- **Dual Postgres & Compose Include**: `docker-compose.yml:1-2` includes `./supabase/docker/docker-compose.yml`, yet `start_services.py:561-568` still runs a two-stage startup (`start_supabase`, `time.sleep(10)`, `start_local_ai`) while `stop_existing_containers` (`down`) affects both stacks via the include.
+- **Self-Modifying Compose File**: `start_services.py:364-442` rewrites `docker-compose.yml` via regex to toggle `cap_drop: - ALL` on `searxng` depending on whether `searxng/uwsgi.ini` exists. Currently `uwsgi.ini` is absent, so `cap_drop` is commented out (`docker-compose.yml:393-394`).
+- **Notable Doc-vs-Code Drift**: `README.md:332-334` references `qwen2.5:7b-instruct-q4_K_M` and `nomic-embed-text`, whereas `docker-compose.yml:59` actually pulls `gemma4:e2b` and `bge-m3`. `.env.example:19` says the dashboard defaults to port `80`, whereas `docker-compose.override.private.yml:4` and `README.md:53` use `8090`.
+- **Empty Bind-Mounted Folders**: `n8n/backup/` and `shared/` exist as bind mounts (`docker-compose.yml:112-113`) but are currently empty; starter workflows were moved to `archive/`.
+
+## If You Remember Only 5 Things
+
+1. Always boot through `python start_services.py` (with `--profile`), because it validates `.env`, sparse-clones `./supabase/`, copies root `.env` to `supabase/docker/.env`, generates SearXNG's secret key, and runs both stacks under `-p localai`.
+2. `db` is Supabase + `n8n`; `postgres` (`postgres:17`) is Langfuse v3 only; `langflow` uses its own SQLite file (`/app/langflow/langflow.db`). Never mix them in backups or migrations.
+3. Inside containers (`n8n`, `open-webui`, `langflow`), always use internal Docker DNS names (`http://ollama:11434`, `http://kong:8000`, `db:5432`), never `localhost`.
+4. Secrets (`ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`) are immutable after first boot; `ENCRYPTION_KEY` must be 64 hex chars and `POSTGRES_PASSWORD` cannot contain `@`, `%`, `:`, or `/`.
+5. `dashboard/` is zero-dependency static HTML/JS that fetches `/config.json` from Caddy to choose `Local` vs `Online` URLs, and uses `no-cors` fetch probes (2200 ms timeout) where HTTP 4xx/5xx still count as "Reachable."

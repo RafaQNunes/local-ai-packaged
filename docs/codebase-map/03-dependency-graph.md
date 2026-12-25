@@ -1,38 +1,87 @@
 # Dependency Graph
 
-This graph shows dependencies between repository files, configuration templates, runtime services, and the included Supabase repository.
+This diagram groups files by repository directory and shows configuration, bootstrap, and runtime couplings. Dashed grey nodes are present on disk but not wired into the running stack.
 
 ```mermaid
 flowchart LR
-    Start["start_services.py"] --> Env[".env"]
-    Start --> SupaClone["supabase/docker/\n(sparse clone)"]
-    Start --> SupaEnv["supabase/docker/.env\n(copied from .env)"]
-    Start --> SearxBase["searxng/settings-base.yml"]
-    Start --> SearxYml["searxng/settings.yml\n(generated)"]
-    Start --> Compose["docker-compose.yml"]
-    Start --> PrivOvr["docker-compose.override.private.yml"]
-    Start --> PubOvr["docker-compose.override.public.yml"]
-    Start --> PubSupaOvr["docker-compose.override.public.supabase.yml"]
+    subgraph Root["Root Configuration & Entrypoints"]
+        EnvEx[".env.example"]
+        Env[".env"]
+        StartPy["start_services.py"]
+        Compose["docker-compose.yml"]
+        PrivOv["docker-compose.override.private.yml"]
+        PubOv["docker-compose.override.public.yml"]
+        PubSupaOv["docker-compose.override.public.supabase.yml"]
+        Caddyfile["Caddyfile"]
+    end
 
-    Compose -->|include| SupaCompose["supabase/docker/docker-compose.yml"]
-    Compose --> Caddyfile["Caddyfile"]
-    Compose --> CaddyAddon["caddy-addon/*.conf"]
-    Compose --> Dashboard["dashboard/\n(index.html, app.js, styles.css)"]
-    Compose --> N8nBackup["n8n/backup/ (empty mount target)"]
-    Compose --> Shared["shared/"]
-    Compose --> SearxYml
+    subgraph SupaDir["supabase/ (sparse-cloned)"]
+        SupaEnv["supabase/docker/.env"]
+        SupaCompose["supabase/docker/docker-compose.yml"]
+        SupaEnvEx["supabase/docker/.env.example"]
+        Pooler["supabase/docker/volumes/pooler/pooler.exs"]
+    end
 
-    Dashboard -->|fetch| ConfigJson["Caddy /config.json"]
-    OpenWebUI["open-webui"] -.->|optional manual import| Pipe["archive/n8n_pipe.py\n(git-ignored)"]
-    Pipe -.->|HTTP POST| N8N["n8n webhooks"]
-    N8nTools["archive/n8n-tool-workflows/*.json\n(git-ignored)"] -.->|optional import| N8N
+    subgraph SearxDir["searxng/"]
+        SearxBase["searxng/settings-base.yml"]
+        SearxLive["searxng/settings.yml"]
+        SearxUwsgi["searxng/uwsgi.ini (absent)"]
+    end
+
+    subgraph DashDir["dashboard/"]
+        DashHTML["dashboard/index.html"]
+        DashJS["dashboard/app.js"]
+        DashCSS["dashboard/styles.css"]
+    end
+
+    subgraph AddonDir["caddy-addon/"]
+        AddonKeep["caddy-addon/.gitkeep"]
+    end
+
+    subgraph ArchiveDir["archive/ (unwired)"]
+        ArchPipe["archive/n8n_pipe.py"]
+        ArchWF["archive/n8n/backup/workflows/*.json"]
+        ArchTools["archive/n8n-tool-workflows/*.json"]
+    end
+
+    classDef unwired stroke-dasharray: 5 5,stroke:#999,color:#999;
+    class ArchPipe,ArchWF,ArchTools,AddonKeep,SearxUwsgi unwired;
+
+    EnvEx -.->|"manual copy"| Env
+    Env -->|"validated by"| StartPy
+    Env -->|"copied to"| SupaEnv
+    SupaEnvEx -.->|"diff warning only"| StartPy
+    Pooler -.->|"CRLF->LF on Windows"| StartPy
+
+    StartPy -->|"include / compose -f"| Compose
+    StartPy -->|"compose -f (stage 1)"| SupaCompose
+    StartPy -->|"--environment private"| PrivOv
+    StartPy -->|"--environment public"| PubOv
+    StartPy -->|"--environment public"| PubSupaOv
+    StartPy -->|"toggles cap_drop via regex"| Compose
+    StartPy -->|"generates / replaces secret"| SearxLive
+
+    Compose -->|"include: (line 1-2)"| SupaCompose
+    PrivOv --> Compose
+    PubOv --> Compose
+    PubSupaOv --> SupaCompose
+
+    SearxBase -->|"copied if missing"| SearxLive
+    SearxUwsgi -.->|"gates cap_drop toggle"| StartPy
+
+    Caddyfile -->|"serves /srv/dashboard"| DashHTML
+    DashHTML --> DashCSS
+    DashHTML --> DashJS
+    Caddyfile -->|"GET /config.json"| DashJS
+    AddonKeep -.->|"glob import /etc/caddy/addons/*.conf"| Caddyfile
 ```
 
-## Key Coupling Observations
+## Important Couplings & Suspicious Relationships
 
-- **Root `.env` is the single secret source**: `start_services.py:216-227` copies root `.env` verbatim to `supabase/docker/.env`. Changing `POSTGRES_PASSWORD` or `ENCRYPTION_KEY` affects multiple services simultaneously.
-- **`start_services.py` mutates `docker-compose.yml`**: `check_and_fix_docker_compose_for_searxng()` (`start_services.py:362-436`) edits the `searxng` service block in place to comment/uncomment `cap_drop: - ALL`.
-- **Caddy `/config.json` couples `Caddyfile` and `dashboard/app.js`**: Both share the exact 9 keys: `dashboard`, `n8n`, `webui`, `langflow`, `langfuse`, `supabase`, `neo4j`, `ollama`, `searxng` (`Caddyfile:11`, `dashboard/app.js:186-196`).
-- **Two identical public override files**: `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` have identical 9-line contents resetting ports for `analytics`, `kong`, and `supavisor`.
-- **Optional archived extras**: `n8n_pipe.py`, `n8n/backup/workflows/`, `n8n-tool-workflows/`, `assets/n8n-demo.gif`, and `.github/ISSUE_TEMPLATE/` were moved to the git-ignored `archive/` directory. Only the empty `./n8n/backup/` bind-mount directory stays in the stack layout (`docker-compose.yml:109`).
-- **No circular dependencies**: Startup dependencies are strictly layered (`redis`/`postgres`/`clickhouse`/`minio` healthchecks -> `langfuse-*`; `redis` healthcheck -> `searxng`; `ollama-*` -> `ollama-pull-llama-*`; Supabase stack -> 10s sleep -> local AI stack).
+1. **Duplicate public override files (`docker-compose.override.public.yml:1-9`, `docker-compose.override.public.supabase.yml:1-9`)**: Byte-for-byte identical, resetting `ports: !reset null` on `analytics`, `kong`, and `supavisor`. Because `docker-compose.yml:1-2` already uses `include: - ./supabase/docker/docker-compose.yml`, any edit to one override must be mirrored in the other.
+2. **Self-mutating YAML coupling (`start_services.py:364-442`)**: `start_services.py` edits `docker-compose.yml` in place with indentation-sensitive regexes (`^    cap_drop:\r?\n      - ALL`). Reformatting `docker-compose.yml` around `searxng:` silently breaks the toggle.
+3. **Shared `.env` broadcast (`start_services.py:228-241`)**: Root `.env` is unconditionally copied over `supabase/docker/.env` on every non-`--check` run, overwriting any manual edits made inside `supabase/docker/.env`.
+4. **Shared Redis (`searxng/settings-base.yml:10-11`, `docker-compose.yml:240-242`)**: Both Langfuse and SearXNG use `redis://redis:6379/0` with empty `REDIS_AUTH`; enabling Redis auth requires updating both `.env` and `searxng/settings-base.yml` / `settings.yml`.
+5. **Hardcoded service DNS strings**: `Caddyfile`, `docker-compose.yml`, `searxng/settings-base.yml`, and `dashboard/app.js` all hardcode Docker Compose service names (`n8n`, `open-webui`, `langflow`, `langfuse-web`, `kong`, `neo4j`, `ollama`, `qdrant`, `minio`, `redis`, `db`, `postgres`).
+6. **Runtime config contract (`Caddyfile:8-12` <-> `dashboard/app.js:174-184`)**: Both files enumerate the exact same 9 keys (`dashboard`, `n8n`, `webui`, `langflow`, `langfuse`, `supabase`, `neo4j`, `ollama`, `searxng`). Adding a proxied service requires updating both plus `docker-compose.yml:166-176` and `.env.example`.
+7. **Unwired archive (`archive/`)**: `archive/n8n_pipe.py` and workflow JSONs are not mounted or referenced by `docker-compose.yml` or `start_services.py` (only mentioned in `README.md` as manual imports).

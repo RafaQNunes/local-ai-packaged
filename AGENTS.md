@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for any agent harness working in this repository (`CLAUDE.md` delegates here via `@AGENTS.md`).  
-Architecture map: [`docs/codebase-map/INDEX.md`](docs/codebase-map/INDEX.md). Backup/upgrade runbooks: [`docs/APPLICATION_MAP.md`](docs/APPLICATION_MAP.md).
+Architecture map & runbook notes: [`docs/codebase-map/INDEX.md`](docs/codebase-map/INDEX.md) (secrets & backup/upgrade commands in [`08-key-concepts.md`](docs/codebase-map/08-key-concepts.md)).
 
 ## Project Overview
 
@@ -42,11 +42,10 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 - **Dual Postgres**: `db` = Supabase + n8n; `postgres` (`postgres:17`) = Langfuse v3 only. Never confuse them during migrations/backups.
 - **Immutable Secrets**: Do not rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, or `VAULT_ENC_KEY`/`SECRET_KEY_BASE` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD`.
 - **Shared Redis**: `redis` (`valkey:8-alpine`) serves both Langfuse and SearXNG with empty auth (`REDIS_AUTH`). Update both `REDIS_AUTH` and `searxng/settings-base.yml` if enabling `--requirepass`.
-- **Container DNS**: Inside n8n, Open WebUI (including the optional archived `archive/n8n_pipe.py`), and Langflow, use internal DNS names, never `localhost`.
+- **Container DNS**: Inside n8n, Open WebUI, and Langflow, use internal DNS names, never `localhost`.
 - **Do Not Rename Services**: `Caddyfile`, `searxng/settings-base.yml`, `start_services.py`, and workflows hardcode service names.
 - **Ollama GPU**: Never set `CUDA_VISIBLE_DEVICES=""` (hides all GPUs). Leave unset or pass indices.
 - **Langflow Public Mode**: Set `LANGFLOW_AUTO_LOGIN=false`, `LANGFLOW_SUPERUSER`, `LANGFLOW_SUPERUSER_PASSWORD`, and `LANGFLOW_SECRET_KEY`.
-- **Backups**: Before upgrades, export n8n workflows/credentials and `pg_dumpall` both `db` and `postgres` ([docs/APPLICATION_MAP.md](docs/APPLICATION_MAP.md#upgrade--backup-runbook)).
 
 ## Codebase Map
 
