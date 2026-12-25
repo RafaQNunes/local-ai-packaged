@@ -48,6 +48,26 @@ A static, zero-dependency landing page is included in `dashboard/` and served au
 
 The page reads `/config.json` from Caddy to auto-detect Local vs Online URLs, provides a manual mode toggle, lets you check service reachability on demand, and includes a quick-reference panel for stack commands and internal Docker DNS addresses.
 
+### Optional Services Control (`manage_services.py`)
+
+You can independently stop or start the four memory-intensive optional service groups (**`neo4j`**, **`langflow`**, **`qdrant`**, and **`langfuse`** — excluding shared **`redis`**, which stays running for SearXNG and n8n) without changing `docker-compose.yml` or `.env`:
+
+```bash
+python manage_services.py status                 # Inspect live state and refresh dashboard/state/services-state.json
+python manage_services.py stop langfuse          # Stop langfuse-web/worker, then postgres/clickhouse/minio
+python manage_services.py start langfuse         # Start data stores, wait for healthy, then start web/worker
+python manage_services.py stop neo4j qdrant      # Stop specific groups independently
+python manage_services.py stop all               # Stop all four optional groups
+python manage_services.py start all              # Start all four optional groups
+python manage_services.py sync --apply-desired   # Reconcile Docker to saved desired state
+```
+
+- `start_services.py` keeps **all services on by default** and performs only a non-blocking read-only snapshot refresh at the end of boot.
+- In `--environment private`, `docker-compose.override.private.yml` adds `docker-socket-proxy` (restricted to container inspect/start/stop on an internal network) and `stack-control` (`python manage_services.py serve`), enabling individual **Start/Stop**, **Start All**, **Stop All**, **Sync**, and **Apply Saved** controls directly in the Dashboard (`http://localhost:8090`).
+- In `--environment public`, neither `docker-socket-proxy`, `stack-control`, nor `/api/control/*` is deployed, and the Dashboard hides the control panel automatically.
+- Runtime state is persisted locally in `dashboard/state/services-state.json` (gitignored).
+- Note: because `docker-compose.yml` is intentionally left untouched, services configured with `restart: always` (`neo4j`, `langfuse-*`, `clickhouse`, `minio`) may auto-start after a Docker Desktop / OS reboot; run `python manage_services.py sync --apply-desired` (or click **Apply Saved** in the Dashboard) to restore your saved state.
+
 ### What’s included
 
 ✅ [**Self-hosted n8n**](https://n8n.io/) - Low-code platform with over 400

@@ -27,4 +27,4 @@ The repository alone does not establish these facts:
 - `docker-data/` — Docker Desktop WSL2 VHDX disk files (`docker_data.vhdx`, `ext4.vhdx`), binary runtime storage.
 - `assets/n8n-demo.gif` — static media asset.
 - `docs/.wslconfig.example` — read in full (`24` lines); standalone Windows WSL2 tuning reference (`memory=20GB`, `swap=20GB`, `autoMemoryReclaim=gradual`, `sparseVhd=true`), not wired into Docker Compose.
-- `n8n/backup/`, `shared/`, `caddy-addon/` — verified empty (except `caddy-addon/.gitkeep`).
+- `n8n/backup/`, `shared/` — verified empty. `caddy-addon/` holds `.gitkeep`, `dashboard-api/` (`.gitkeep` + inert placeholder `control.conf` so private mode can bind-mount onto the `:ro` parent directory), and `private-control.caddy` (mounted only in private override). `dashboard/state/` holds `.gitkeep` (runtime `*.json` snapshots gitignored).

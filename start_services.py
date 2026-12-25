@@ -507,6 +507,33 @@ def run_preflight_checks(environment="private"):
     print("Preflight checks completed.")
 
 
+def refresh_optional_services_state():
+    """
+    Refresh dashboard/state/services-state.json (read-only Docker inspect) without
+    starting, stopping, or failing the main bootstrap sequence.
+
+    """
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage_services.py")
+    if not os.path.exists(script_path):
+        return
+    try:
+        result = subprocess.run(
+            [sys.executable, script_path, "sync", "--updated-by", "start_services"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+        if result.returncode == 0:
+            print("Refreshed optional services state snapshot for dashboard.")
+        else:
+            detail = (result.stderr or result.stdout).strip()
+            print(f"Warning: Could not refresh optional services state snapshot: {detail}")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"Warning: Could not refresh optional services state snapshot: {exc}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Start the local AI and Supabase services.")
     parser.add_argument(
@@ -566,6 +593,9 @@ def main():
 
     # Then start the local AI services
     start_local_ai(args.profile, args.environment)
+
+    # Read-only snapshot refresh for dashboard optional-services state (never blocks boot)
+    refresh_optional_services_state()
 
     env = parse_env_file(".env")
     dashboard_host = env.get("DASHBOARD_HOSTNAME", "").strip()

@@ -66,7 +66,8 @@ sequenceDiagram
 13. Sleeps a hardcoded `10` seconds (`start_services.py:565`).
 14. `start_local_ai(profile, environment)` (`start_services.py:293-308`) runs `docker compose -p localai [--profile P] -f docker-compose.yml -f <override> up -d`.
 15. If `profile != "none"`, `ollama-pull-llama-{cpu,gpu,gpu-amd}` (`docker-compose.yml:51-59,428-445`) polls `OLLAMA_HOST=ollama:11434 ollama list` every 2 s and pulls `gemma4:e2b` and `bge-m3`.
-16. Re-parses `.env` (`start_services.py:570-580`) and prints `https://<DASHBOARD_HOSTNAME>` (in `public` mode when set) or `http://localhost:${DASHBOARD_PORT:-8090}`.
+16. Calls `refresh_optional_services_state()` (`start_services.py`) to execute `python manage_services.py sync --updated-by start_services` (read-only Docker inspect refresh, 30 s timeout) and update `dashboard/state/services-state.json`. Failures print a warning and never abort boot.
+17. Re-parses `.env` and prints `https://<DASHBOARD_HOSTNAME>` (in `public` mode when set) or `http://localhost:${DASHBOARD_PORT:-8090}`.
 
 ## Data touched
 
@@ -79,6 +80,7 @@ sequenceDiagram
 | SearXNG runtime config & secret | `searxng/settings.yml` | `generate_searxng_secret_key()` (`start_services.py:311-361`) |
 | `searxng` `cap_drop` comment state | `docker-compose.yml:393-394` | `check_and_fix_docker_compose_for_searxng()` (`start_services.py:364-442`) |
 | Ollama model weights | Docker volume `ollama_storage` (`/root/.ollama`) | `ollama-pull-llama-*` (`docker-compose.yml:51-59`) |
+| Optional services snapshot | `dashboard/state/services-state.json` (gitignored) | `refresh_optional_services_state()` -> `manage_services.py sync` |
 
 ## Failure modes — [CONFIRMED from code, not observed]
 

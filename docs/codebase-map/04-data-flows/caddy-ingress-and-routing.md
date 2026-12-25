@@ -59,16 +59,18 @@ flowchart LR
 1. Caddy loads read-only bind mounts (`docker-compose.yml:160-163`): `./Caddyfile` -> `/etc/caddy/Caddyfile`, `./caddy-addon` -> `/etc/caddy/addons`, and `./dashboard` -> `/srv/dashboard`. Persistent TLS/ACME state lives in named volumes `caddy-data` (`/data`) and `caddy-config` (`/config`) (`docker-compose.yml:164-165`).
 2. Global block (`Caddyfile:1-4`) sets `email {$LETSENCRYPT_EMAIL}` for ACME certificate issuance.
 3. Request matching selects the site block:
-   - `{$DASHBOARD_HOSTNAME}` (`Caddyfile:7-17`):
-     - `handle /config.json` (`Caddyfile:8-12`): sets `Content-Type: application/json; charset=utf-8` and `Cache-Control: no-store`, responds `200` with interpolated JSON of the 9 hostname variables.
-     - Fallback `handle` (`Caddyfile:13-16`): serves static files from `/srv/dashboard`.
+   - `{$DASHBOARD_HOSTNAME}` (`Caddyfile`):
+     - `handle /config.json`: sets `Content-Type: application/json; charset=utf-8` and `Cache-Control: no-store`, responds `200` with interpolated JSON of the 9 hostname variables.
+     - `import /etc/caddy/addons/dashboard-api/*.conf`: empty in public mode (`caddy-addon/dashboard-api/.gitkeep`); in private mode, `docker-compose.override.private.yml` mounts `caddy-addon/private-control.caddy` as `control.conf` to proxy `/api/control/*` to `stack-control:8095`.
+     - `handle /state/*`: serves `/srv/dashboard/state/*` with `Cache-Control: no-store`.
+     - Fallback `handle`: serves static files from `/srv/dashboard`.
    - `{$N8N_HOSTNAME}` -> `reverse_proxy n8n:5678` (`Caddyfile:20-24`).
    - `{$WEBUI_HOSTNAME}` -> `reverse_proxy open-webui:8080` (`Caddyfile:27-29`).
    - `{$LANGFLOW_HOSTNAME}` -> `reverse_proxy langflow:7860` (`Caddyfile:32-34`).
    - `{$LANGFUSE_HOSTNAME}` -> `reverse_proxy langfuse-web:3000` (`Caddyfile:37-39`).
    - `{$SUPABASE_HOSTNAME}` -> `reverse_proxy kong:8000` (`Caddyfile:47-49`).
    - `{$NEO4J_HOSTNAME}` -> `reverse_proxy neo4j:7474` (`Caddyfile:52-54`).
-4. `import /etc/caddy/addons/*.conf` (`Caddyfile:56`) loads any drop-in route configs placed in `./caddy-addon/` (currently only `.gitkeep`).
+4. `import /etc/caddy/addons/*.conf` loads any drop-in route configs placed in `./caddy-addon/` (currently only `.gitkeep`; `private-control.caddy` intentionally uses `.caddy` so it is never picked up globally).
 5. `OLLAMA_HOSTNAME` (`Caddyfile:41-44`) and `SEARXNG_HOSTNAME` (`Caddyfile:58-115`, which would otherwise add `zstd gzip`, CSP, HSTS, `X-Robots-Tag`, and cache headers) are commented out by default.
 6. In `--environment public`, `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` apply `ports: !reset null` to `analytics`, `kong`, and `supavisor` so clients cannot bypass Caddy for those services.
 

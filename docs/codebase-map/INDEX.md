@@ -2,9 +2,9 @@
 
 Persistent, evidence-based map of the **MyHub (`localai`)** repository: a Docker Compose-orchestrated self-hosted AI stack with a Python CLI bootstrapper and a zero-dependency static dashboard.
 
-- **Last generated**: `2026-12-24`
-- **Commit**: `7c8ac53`
-- **Archetypes**: Infrastructure as Code (Docker Compose) · CLI tool (`start_services.py`) · Static Frontend (`dashboard/`)
+- **Last generated**: `2026-12-25`
+- **Commit**: `300a800`
+- **Archetypes**: Infrastructure as Code (Docker Compose) · CLI tools (`start_services.py`, `manage_services.py`) · Private HTTP Control API (`stack-control`) · Static Frontend (`dashboard/`)
 
 ## Start here
 
@@ -22,7 +22,8 @@ Persistent, evidence-based map of the **MyHub (`localai`)** repository: a Docker
 
 - [Flow 1 — Stack Bootstrap (`start_services.py`)](./04-data-flows/stack-bootstrap.md) — CLI parsing, `.env` validation, Supabase sparse-clone, SearXNG prep, two-stage Compose startup, and `ollama-pull-llama-*`.
 - [Flow 2 — Dashboard Loading & Status Probing (`dashboard/`)](./04-data-flows/dashboard-loading.md) — Static render, `/config.json` fetch, mode auto-detection, `no-cors` probes, filter, and clipboard fallback.
-- [Flow 3 — Caddy Ingress & Routing (`Caddyfile`)](./04-data-flows/caddy-ingress-and-routing.md) — Host listeners, `/config.json` responder, active vs. commented reverse proxies, `caddy-addon/*.conf`, and public port resets.
+- [Flow 3 — Caddy Ingress & Routing (`Caddyfile`)](./04-data-flows/caddy-ingress-and-routing.md) — Host listeners, `/config.json` responder, `/state/*` and `/api/control/*` private wiring, active vs. commented reverse proxies, `caddy-addon/*.conf`, and public port resets.
+- [Flow 4 — Optional Services Control (`manage_services.py` & `stack-control`)](./04-data-flows/optional-services-control.md) — Independent CLI + private HTTP API (`docker-socket-proxy`), staged `langfuse` lifecycle, `redis` exclusion, and synchronized gitignored state JSON.
 
 ## Understanding
 

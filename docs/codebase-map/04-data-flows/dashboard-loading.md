@@ -27,7 +27,16 @@ sequenceDiagram
         end
     end
     JS->>JS: state.mode = hasAnyPublicConfig || isBrowserOnPublicHost ? "online" : "local"
-    JS->>JS: updateHeaderState() & renderServices()
+    opt state.mode == "local" and HTTP/HTTPS
+        JS->>Caddy: GET /api/control/status (timeout 2500ms)
+        alt 200 OK JSON (private mode)
+            Caddy-->>JS: optional groups snapshot (desired, status, in_sync)
+            JS->>JS: show #optional-controls & apply group badges to cards
+        else absent / error (public mode)
+            JS->>JS: hide #optional-controls
+        end
+    end
+    JS->>JS: updateHeaderState() & renderOptionalControls() & renderServices()
     opt User clicks "Check Status"
         JS->>Svc: Promise.all(probeUrl(target.probeUrl, 2200ms), mode:"no-cors")
         Svc-->>JS: opaque response (true) or network error/abort (false)
@@ -89,6 +98,7 @@ sequenceDiagram
 - **No auto-polling**: Status checks only run when the user explicitly clicks **Check Status**.
 - **No deep health checks**: `dashboard/app.js` never parses JSON from `/healthz` or checks Postgres/Redis/ClickHouse directly.
 - **No `caddy` / `postgres` / `clickhouse` / `redis` cards**: Only 10 user-facing services are listed in `SERVICE_GROUPS`.
+- **Optional control buttons in public mode or `file://`**: `#optional-controls` renders only when `GET /api/control/status` returns 200 OK in `local` mode (deployed exclusively by `docker-compose.override.private.yml`). See [Flow 4](./optional-services-control.md).
 
 ## Observations — [INFERRED, not verified at runtime]
 

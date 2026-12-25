@@ -15,6 +15,10 @@ python start_services.py --profile gpu-nvidia                             # Star
 python start_services.py --profile gpu-nvidia --environment public        # Caddy :80/:443 only
 python start_services.py --profile gpu-nvidia --upgrade                   # Pull images and restart
 python start_services.py --profile gpu-nvidia --upgrade --update-supabase # Also pull upstream supabase/docker
+python manage_services.py status                                          # Optional groups status + state snapshot
+python manage_services.py stop langfuse                                  # Stop optional group (neo4j|langflow|qdrant|langfuse|all)
+python manage_services.py start langfuse                                 # Start optional group (staged health wait for langfuse)
+python manage_services.py sync --apply-desired                           # Reconcile Docker to saved dashboard/state/services-state.json
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down
 ```
 
@@ -25,6 +29,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 | Service | Internal DNS | Private Host Port |
 | :--- | :--- | :--- |
 | `dashboard` (`caddy`) | `http://caddy:8090` | `127.0.0.1:8090` |
+| `stack-control` (private only) | `http://stack-control:8095` | internal via `/api/control/*` |
 | `n8n` | `http://n8n:5678` | `127.0.0.1:5678` |
 | `open-webui` | `http://open-webui:8080` | `127.0.0.1:8080` |
 | `langflow` | `http://langflow:7860` | `127.0.0.1:7860` |
@@ -41,7 +46,8 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 - **Dual Postgres**: `db` = Supabase + n8n; `postgres` (`postgres:17`) = Langfuse v3 only. Never confuse them during migrations/backups.
 - **Immutable Secrets**: Do not rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, or `VAULT_ENC_KEY`/`SECRET_KEY_BASE` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD`.
-- **Shared Redis**: `redis` (`valkey:8-alpine`) serves both Langfuse and SearXNG with empty auth (`REDIS_AUTH`). Update both `REDIS_AUTH` and `searxng/settings-base.yml` if enabling `--requirepass`.
+- **Shared Redis**: `redis` (`valkey:8-alpine`) serves both Langfuse and SearXNG with empty auth (`REDIS_AUTH`). Update both `REDIS_AUTH` and `searxng/settings-base.yml` if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis` from the `langfuse` optional group.
+- **Private-Only Control Plane**: `docker-socket-proxy` and `stack-control` live exclusively in `docker-compose.override.private.yml` on internal network `control-internal` and mount `caddy-addon/private-control.caddy` only in private mode. Never add them to `docker-compose.yml` or public overrides.
 - **Container DNS**: Inside n8n, Open WebUI, and Langflow, use internal DNS names, never `localhost`.
 - **Do Not Rename Services**: `Caddyfile`, `searxng/settings-base.yml`, `start_services.py`, and workflows hardcode service names.
 - **Ollama GPU**: Never set `CUDA_VISIBLE_DEVICES=""` (hides all GPUs). Leave unset or pass indices.

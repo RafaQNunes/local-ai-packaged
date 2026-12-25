@@ -11,19 +11,24 @@
 - Secrets (`POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`) must not be rotated after first boot (`AGENTS.md`).
 
 ## 3. Shared Redis / Valkey (Unauthenticated)
-- `redis` (`docker.io/valkey/valkey:8-alpine`, `docker-compose.yml:352-376`) serves both Langfuse v3 (`REDIS_AUTH` empty by default, line `242`) and SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`). Enabling `--requirepass` requires updating both.
+- `redis` (`docker.io/valkey/valkey:8-alpine`, `docker-compose.yml:352-376`) serves both Langfuse v3 (`REDIS_AUTH` empty by default, line `242`) and SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`). Enabling `--requirepass` requires updating both. `manage_services.py` explicitly excludes `redis` (along with `caddy` and `db`) from optional group stop/start control.
 
 ## 4. Internal Docker DNS
 - Services communicate inside the `localai` network using Compose service names (`http://ollama:11434`, `http://kong:8000`, `http://n8n:5678`, `http://qdrant:6333`, `http://langfuse-web:3000`, `db:5432`), never `localhost`.
 
 ## 5. Private vs. Public Environments
-- `private` (default): `docker-compose.override.private.yml` exposes service ports on `127.0.0.1`. `DASHBOARD_PORT` defaults to `8090`.
-- `public`: `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` apply `ports: !reset null` to `analytics`, `kong`, and `supavisor`; `start_services.py:104-133` warns (does not fail) on unsafe `LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, or `LETSENCRYPT_EMAIL`.
+- `private` (default): `docker-compose.override.private.yml` exposes service ports on `127.0.0.1` (`DASHBOARD_PORT` defaults to `8090`), adds `docker-socket-proxy` and `stack-control` on internal network `control-internal`, and mounts `caddy-addon/private-control.caddy` for `/api/control/*`.
+- `public`: `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` apply `ports: !reset null` to `analytics`, `kong`, and `supavisor`; no control-plane containers or `/api/control/*` route exist. `start_services.py` warns (does not fail) on unsafe `LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, or `LETSENCRYPT_EMAIL`.
 
-## 6. `NODES_EXCLUDE=[]` Security Trade-off
+## 6. Independent Optional Service Control
+- `manage_services.py` manages four memory-intensive optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`) plus `all` without modifying `docker-compose.yml` or `.env`.
+- `langfuse` uses staged startup (stage 1: `langfuse-postgres`, `langfuse-clickhouse`, `langfuse-minio` -> wait up to `90` s for `healthy` -> stage 2: `langfuse-web`, `langfuse-worker`) and reverse-order shutdown (`15` s timeout).
+- State is persisted atomically in `dashboard/state/services-state.json` (gitignored) with both `desired` and live Docker `status`, enabling drift detection (`in_sync`) after Docker Desktop restarts services configured with `restart: always`.
+
+## 7. `NODES_EXCLUDE=[]` Security Trade-off
 - `docker-compose.yml:32` sets `NODES_EXCLUDE=[]` in `x-n8n` to re-enable `LocalFileTrigger` and `ExecuteCommand` nodes (disabled by default in n8n v2+) so workflows can interact with `/data/shared` (`docker-compose.yml:113`).
 
-## 7. Known Doc-vs-Code Conflicts
+## 8. Known Doc-vs-Code Conflicts
 | Topic | Documentation claim | Actual implementation |
 | :--- | :--- | :--- |
 | Default Ollama models | `README.md:332-334`: `qwen2.5:7b-instruct-q4_K_M`, `nomic-embed-text` | `docker-compose.yml:59`: `gemma4:e2b`, `bge-m3` |

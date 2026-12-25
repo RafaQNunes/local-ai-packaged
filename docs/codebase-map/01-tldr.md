@@ -7,13 +7,14 @@ MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code 
 ## Detected Archetypes
 
 - **Infrastructure as Code / Docker Compose Orchestration** (`CONFIRMED`): `docker-compose.yml` (including `./supabase/docker/docker-compose.yml`), `docker-compose.override.private.yml`, `docker-compose.override.public.yml`, `docker-compose.override.public.supabase.yml`, `Caddyfile`, and `searxng/settings-base.yml`. Tracing strategy: resource/service dependencies and environment blast radius.
-- **CLI Bootstrapper** (`CONFIRMED`): `start_services.py` (585 lines, stdlib-only Python). Tracing strategy: CLI flags -> validation -> file side effects -> subprocess Compose commands.
-- **Static Frontend Application** (`CONFIRMED`): `dashboard/index.html` (100 lines), `dashboard/app.js` (708 lines), `dashboard/styles.css` (656 lines). Tracing strategy: DOM load -> `/config.json` fetch -> state resolution -> render and on-demand `no-cors` health probes.
+- **CLI Bootstrapper & Optional Services Control** (`CONFIRMED`): `start_services.py` (bootstrapper, stdlib-only Python) and `manage_services.py` (independent CLI and private HTTP API server for optional service groups, stdlib-only Python). Tracing strategy: CLI flags / HTTP routes -> validation -> subprocess or `docker-socket-proxy` calls -> atomic state JSON.
+- **Dashboard Frontend** (`CONFIRMED`): `dashboard/index.html`, `dashboard/app.js`, `dashboard/styles.css` (zero-dependency static assets served by Caddy, with optional private-mode control panel backed by `/api/control/*` and `dashboard/state/services-state.json`). Tracing strategy: DOM load -> `/config.json` and optional `/api/control/status` fetch -> state resolution -> render and on-demand `no-cors` health probes.
 
 ## Major Domains
 
 1. **Orchestration & Bootstrap**: `start_services.py`, `docker-compose.yml`, `docker-compose.override.*.yml`, `.env.example` / `.env`.
-2. **Ingress Proxy & Landing Page**: `Caddyfile`, `caddy-addon/` (empty except `.gitkeep`), `dashboard/`.
+2. **Optional Services Control Plane**: `manage_services.py` (host CLI + private `stack-control` API), `docker-socket-proxy` (private override only), `dashboard/state/services-state.json` (gitignored), `tests/test_manage_services.py`.
+3. **Ingress Proxy & Landing Page**: `Caddyfile`, `caddy-addon/` (`private-control.caddy` mounted only in private mode; `dashboard-api/.gitkeep` placeholder), `dashboard/`.
 3. **AI & Agent Runtimes**: `ollama-{cpu,gpu,gpu-amd}`, `ollama-pull-llama-{cpu,gpu,gpu-amd}`, `n8n`, `open-webui`, `langflow`.
 4. **Data & Search**: `supabase/` (runtime sparse checkout), `qdrant`, `neo4j`, `searxng/`.
 5. **Observability & Storage (Langfuse v3)**: `langfuse-web`, `langfuse-worker`, `postgres` (`postgres:17`), `clickhouse`, `minio`, `redis` (`valkey:8-alpine`).
@@ -22,8 +23,9 @@ MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code 
 ## Main Entry Points
 
 - `start_services.py` — Primary host CLI (`--profile`, `--environment`, `--check`, `--upgrade`, `--update-supabase`).
-- `Caddyfile` — HTTP/HTTPS reverse proxy and dynamic `/config.json` endpoint (`:80`, `:443`, and `${DASHBOARD_PORT:-8090}`).
-- `dashboard/index.html` — Static landing page UI (served at `/srv/dashboard` or opened directly via `file://`).
+- `manage_services.py` — Independent host CLI (`status`, `start`, `stop`, `sync`) and private HTTP API (`serve`) for optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`, or `all`).
+- `Caddyfile` — HTTP/HTTPS reverse proxy, dynamic `/config.json` endpoint, `/state/*` (`no-store`), and private-only `/api/control/*` import (`:80`, `:443`, and `${DASHBOARD_PORT:-8090}`).
+- `dashboard/index.html` — Dashboard landing page UI (served at `/srv/dashboard` or opened directly via `file://`).
 
 ## Primary Data Stores
 
@@ -56,4 +58,4 @@ MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code 
 2. `db` is Supabase + `n8n`; `postgres` (`postgres:17`) is Langfuse v3 only; `langflow` uses its own SQLite file (`/app/langflow/langflow.db`). Never mix them in backups or migrations.
 3. Inside containers (`n8n`, `open-webui`, `langflow`), always use internal Docker DNS names (`http://ollama:11434`, `http://kong:8000`, `db:5432`), never `localhost`.
 4. Secrets (`ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`) are immutable after first boot; `ENCRYPTION_KEY` must be 64 hex chars and `POSTGRES_PASSWORD` cannot contain `@`, `%`, `:`, or `/`.
-5. `dashboard/` is zero-dependency static HTML/JS that fetches `/config.json` from Caddy to choose `Local` vs `Online` URLs, and uses `no-cors` fetch probes (2200 ms timeout) where HTTP 4xx/5xx still count as "Reachable."
+5. `dashboard/` is zero-dependency static HTML/JS that fetches `/config.json` from Caddy to choose `Local` vs `Online` URLs, uses `no-cors` probes (2200 ms timeout) where HTTP 4xx/5xx still count as "Reachable", and enables interactive optional-service toggles exclusively in private mode via `manage_services.py serve` + `docker-socket-proxy` (excluding shared `redis`).

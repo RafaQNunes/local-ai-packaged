@@ -644,6 +644,186 @@ a.service-card:hover {
   z-index: 50;
 }
 
+.optional-panel {
+  margin: 0 0 26px;
+  padding: 16px 18px;
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.optional-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.optional-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.optional-title-wrap h2 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.optional-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.optional-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.optional-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.optional-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.optional-card-name {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.optional-card-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.optional-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.optional-drift {
+  font-size: 0.73rem;
+  color: var(--warn);
+  font-family: var(--font-mono);
+}
+
+.optional-note {
+  margin: 12px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-subtle);
+}
+
+.ctrl-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ctrl-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.ctrl-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.ctrl-btn-start {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.ctrl-btn-start:hover:not(:disabled) {
+  border-color: var(--ok);
+}
+
+.ctrl-btn-stop {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+.ctrl-btn-stop:hover:not(:disabled) {
+  border-color: var(--err);
+}
+
+.ctrl-btn-warn {
+  border-color: rgba(251, 191, 36, 0.4);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.ctrl-btn-warn:hover:not(:disabled) {
+  border-color: var(--warn);
+}
+
+.status-chip[data-state="stopped"] {
+  color: var(--text-muted);
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.status-chip[data-state="stopped"] .status-dot {
+  background: var(--text-subtle);
+}
+
+.status-chip[data-state="partial"] {
+  color: var(--warn);
+  border-color: rgba(251, 191, 36, 0.35);
+  background: var(--warn-soft);
+}
+
+.status-chip[data-state="partial"] .status-dot {
+  background: var(--warn);
+}
+
+.status-chip[data-state="missing"] {
+  color: var(--err);
+  border-color: rgba(248, 113, 113, 0.3);
+  background: var(--err-soft);
+}
+
+.status-chip[data-state="missing"] .status-dot {
+  background: var(--err);
+}
+
 @media (max-width: 640px) {
   .page-shell {
     padding: 18px 14px 30px;

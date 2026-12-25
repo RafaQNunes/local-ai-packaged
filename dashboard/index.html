@@ -57,6 +57,26 @@
         </div>
       </section>
 
+      <section id="optional-controls" class="optional-panel" aria-label="Optional services control" hidden>
+        <div class="optional-header">
+          <div class="optional-title-wrap">
+            <h2>Optional Services</h2>
+            <span id="control-sync-badge" class="badge badge-subtle">Checking…</span>
+            <span id="control-meta" class="summary-text"></span>
+          </div>
+          <div class="optional-batch-actions">
+            <button type="button" id="control-apply-saved-btn" class="ctrl-btn ctrl-btn-warn" hidden>Apply Saved</button>
+            <button type="button" id="control-start-all-btn" class="ctrl-btn">Start All</button>
+            <button type="button" id="control-stop-all-btn" class="ctrl-btn">Stop All</button>
+            <button type="button" id="control-sync-btn" class="ctrl-btn">Sync</button>
+          </div>
+        </div>
+        <div id="optional-groups-grid" class="optional-grid"></div>
+        <p class="optional-note">
+          Private-mode control via <code>manage_services.py</code> + <code>docker-socket-proxy</code>. Shared <code>redis</code> stays running for SearXNG and n8n.
+        </p>
+      </section>
+
       <main id="services-container" class="services-container"></main>
 
       <details class="quick-ref" id="quick-ref">

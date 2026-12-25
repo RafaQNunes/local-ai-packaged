@@ -11,18 +11,29 @@ flowchart TD
 
     subgraph Host["Host / Operator Boundary"]
         CLI["start_services.py"]
+        ManageCLI["manage_services.py (CLI)"]
+        StateFile[("dashboard/state/services-state.json")]
         EnvFile[(".env / supabase/docker/.env")]
         SharedDir[("./shared -> /data/shared")]
         CLI -.->|"validates & copies"| EnvFile
         CLI -.->|"sparse-clone on first boot"| GH
+        CLI -.->|"read-only sync post-boot"| ManageCLI
+        ManageCLI <-->|"atomic rw"| StateFile
     end
 
     subgraph Ingress["Reverse Proxy & Static UI Boundary"]
         Caddy["Caddy (:80, :443, :8090 private)"]
         Dash["dashboard/ (/srv/dashboard)"]
         Addons["caddy-addon/*.conf"]
+        PrivCtrl["caddy-addon/private-control.caddy (private only)"]
+        StackCtrl["stack-control:8095 (private only)"]
+        SockProxy["docker-socket-proxy (control-internal)"]
         Caddy --> Dash
         Addons -.->|"import (empty .gitkeep)"| Caddy
+        PrivCtrl -->|"mounted in private override"| Caddy
+        Caddy -->|"/api/control/* (private only)"| StackCtrl
+        StackCtrl -->|"CONTAINERS/START/STOP"| SockProxy
+        StackCtrl <-->|"rw /state"| StateFile
         Caddy -.->|"public TLS"| ACME
     end
 
@@ -100,7 +111,7 @@ flowchart TD
 
 | Boundary | Private Mode (`--environment private`, default) | Public Mode (`--environment public`) |
 | :--- | :--- | :--- |
-| **Main compose override** | `docker-compose.override.private.yml` binds 13 services (+ 3 Ollama profiles) to `127.0.0.1` | `docker-compose.override.public.yml` applies `ports: !reset null` to `analytics`, `kong`, `supavisor` |
+| **Main compose override** | `docker-compose.override.private.yml` binds 13 services (+ 3 Ollama profiles) to `127.0.0.1` and adds `docker-socket-proxy`, `stack-control`, and internal network `control-internal` | `docker-compose.override.public.yml` applies `ports: !reset null` to `analytics`, `kong`, `supavisor` (no control plane) |
 | **Supabase override** | None passed by `start_services.py` | `docker-compose.override.public.supabase.yml` (identical 9 lines) passed to `supabase/docker/docker-compose.yml` |
 | **Caddy host ports** | `80:80`, `443:443` (from base `docker-compose.yml:152-153`) + `127.0.0.1:${DASHBOARD_PORT:-8090}` | `80:80`, `443:443` only (no `8090` host binding) |
 | **Qdrant & MinIO** | Exposed on `127.0.0.1:6333,6334` and `127.0.0.1:9010,9011` | Local-only; never routed in `Caddyfile` (`dashboard/app.js:88-90,137-139`) |

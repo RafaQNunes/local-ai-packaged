@@ -152,6 +152,26 @@
       value: "python start_services.py --profile gpu-nvidia",
     },
     {
+      label: "Optional services status",
+      value: "python manage_services.py status",
+    },
+    {
+      label: "Stop optional service (e.g. langfuse)",
+      value: "python manage_services.py stop langfuse",
+    },
+    {
+      label: "Start optional service (e.g. langfuse)",
+      value: "python manage_services.py start langfuse",
+    },
+    {
+      label: "Stop or start all optional services",
+      value: "python manage_services.py stop all",
+    },
+    {
+      label: "Reapply saved desired state",
+      value: "python manage_services.py sync --apply-desired",
+    },
+    {
       label: "Upgrade images & restart",
       value: "python start_services.py --profile gpu-nvidia --environment private --upgrade",
     },
@@ -190,6 +210,10 @@
     filter: "",
     statuses: new Map(),
     checking: false,
+    controlAvailable: false,
+    controlState: null,
+    controlBusy: false,
+    controlBusyTarget: null,
   };
 
   let toastTimer = null;
@@ -332,6 +356,14 @@
     switch (statusKey) {
       case "online":
         return "Reachable";
+      case "running":
+        return "Running";
+      case "stopped":
+        return "Stopped (optional)";
+      case "partial":
+        return "Partial";
+      case "missing":
+        return "Missing";
       case "offline":
         return "Unreachable";
       case "checking":
@@ -666,15 +698,249 @@
     renderServices();
   }
 
+  function applyControlStateToServiceStatuses(controlSnapshot) {
+    if (!controlSnapshot || typeof controlSnapshot !== "object" || !controlSnapshot.groups) {
+      return;
+    }
+    for (const group of Object.values(controlSnapshot.groups)) {
+      if (!group || !Array.isArray(group.dashboard_services)) {
+        continue;
+      }
+      const mappedStatus =
+        group.status === "running"
+          ? "online"
+          : group.status === "stopped"
+            ? "stopped"
+            : group.status === "partial"
+              ? "partial"
+              : group.status === "missing"
+                ? "missing"
+                : "idle";
+      for (const serviceId of group.dashboard_services) {
+        state.statuses.set(serviceId, mappedStatus);
+      }
+    }
+  }
+
+  function formatShortTimestamp(isoValue) {
+    if (typeof isoValue !== "string" || !isoValue) {
+      return "";
+    }
+    const parsed = new Date(isoValue);
+    if (Number.isNaN(parsed.getTime())) {
+      return isoValue;
+    }
+    return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function renderOptionalControls() {
+    const panel = document.getElementById("optional-controls");
+    if (!panel) {
+      return;
+    }
+    if (!state.controlAvailable || !state.controlState || state.mode !== "local") {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+
+    const syncBadge = document.getElementById("control-sync-badge");
+    const meta = document.getElementById("control-meta");
+    const applySavedBtn = document.getElementById("control-apply-saved-btn");
+    const startAllBtn = document.getElementById("control-start-all-btn");
+    const stopAllBtn = document.getElementById("control-stop-all-btn");
+    const syncBtn = document.getElementById("control-sync-btn");
+    const grid = document.getElementById("optional-groups-grid");
+
+    const inSync = Boolean(state.controlState.in_sync);
+    syncBadge.textContent = inSync ? "Synced" : "Drift detected";
+    syncBadge.className = "badge " + (inSync ? "badge-online" : "badge-warn");
+
+    const updatedTime = formatShortTimestamp(state.controlState.updated_at);
+    const updatedBy = state.controlState.updated_by || "unknown";
+    meta.textContent = updatedTime ? "Updated " + updatedTime + " (" + updatedBy + ")" : "";
+
+    applySavedBtn.hidden = inSync;
+    applySavedBtn.disabled = state.controlBusy;
+    startAllBtn.disabled = state.controlBusy;
+    stopAllBtn.disabled = state.controlBusy;
+    syncBtn.disabled = state.controlBusy;
+
+    grid.innerHTML = "";
+    const groups = Object.values(state.controlState.groups || {});
+    for (const group of groups) {
+      const card = document.createElement("div");
+      card.className = "optional-card";
+
+      const top = document.createElement("div");
+      top.className = "optional-card-top";
+
+      const name = document.createElement("h3");
+      name.className = "optional-card-name";
+      name.textContent = group.label || group.name;
+
+      const isBusyTarget =
+        state.controlBusy &&
+        (state.controlBusyTarget === group.name || state.controlBusyTarget === "all");
+
+      const chipState = isBusyTarget
+        ? "checking"
+        : group.status === "running"
+          ? "online"
+          : group.status === "stopped"
+            ? "stopped"
+            : group.status === "partial"
+              ? "partial"
+              : "missing";
+
+      const chip = document.createElement("span");
+      chip.className = "status-chip";
+      chip.dataset.state = chipState;
+
+      const dot = document.createElement("span");
+      dot.className = "status-dot";
+      dot.setAttribute("aria-hidden", "true");
+
+      const chipText = document.createElement("span");
+      chipText.textContent = isBusyTarget
+        ? "Working…"
+        : group.status === "running"
+          ? "Running"
+          : group.status === "stopped"
+            ? "Stopped"
+            : group.status === "partial"
+              ? "Partial"
+              : "Missing";
+
+      chip.appendChild(dot);
+      chip.appendChild(chipText);
+      top.appendChild(name);
+      top.appendChild(chip);
+
+      const desc = document.createElement("p");
+      desc.className = "optional-card-desc";
+      desc.textContent = group.description || "";
+
+      const footer = document.createElement("div");
+      footer.className = "optional-card-footer";
+
+      const drift = document.createElement("span");
+      drift.className = "optional-drift";
+      drift.textContent = group.in_sync
+        ? "saved: " + (group.desired ? "on" : "off")
+        : "saved: " + (group.desired ? "on" : "off") + " != " + group.status;
+
+      const shouldStart = group.status === "stopped" || group.status === "missing";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "ctrl-btn " + (shouldStart ? "ctrl-btn-start" : "ctrl-btn-stop");
+      toggleBtn.disabled = state.controlBusy;
+      toggleBtn.textContent = shouldStart ? "Start" : "Stop";
+      toggleBtn.addEventListener("click", () =>
+        runControlAction(
+          "/api/control/groups/" + encodeURIComponent(group.name) + "/" + (shouldStart ? "start" : "stop"),
+          group.name,
+          (shouldStart ? "Started " : "Stopped ") + (group.label || group.name)
+        )
+      );
+
+      footer.appendChild(drift);
+      footer.appendChild(toggleBtn);
+
+      card.appendChild(top);
+      card.appendChild(desc);
+      card.appendChild(footer);
+      grid.appendChild(card);
+    }
+  }
+
+  async function loadOptionalControlStatus() {
+    if (window.location.protocol === "file:") {
+      state.controlAvailable = false;
+      state.controlState = null;
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2500);
+    try {
+      const response = await fetch("/api/control/status", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        state.controlAvailable = false;
+        state.controlState = null;
+        return;
+      }
+      const data = await response.json();
+      if (data && typeof data === "object" && data.groups) {
+        state.controlAvailable = true;
+        state.controlState = data;
+        applyControlStateToServiceStatuses(data);
+      } else {
+        state.controlAvailable = false;
+        state.controlState = null;
+      }
+    } catch (_error) {
+      state.controlAvailable = false;
+      state.controlState = null;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function runControlAction(endpoint, busyTarget, successMessage) {
+    if (state.controlBusy) {
+      return;
+    }
+    state.controlBusy = true;
+    state.controlBusyTarget = busyTarget;
+    renderOptionalControls();
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 120000);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        showToast(data.error || "Control action failed (HTTP " + response.status + ")");
+        return;
+      }
+      if (data && data.groups) {
+        state.controlAvailable = true;
+        state.controlState = data;
+        applyControlStateToServiceStatuses(data);
+      }
+      showToast(successMessage);
+    } catch (_error) {
+      showToast("Control request failed or timed out");
+    } finally {
+      window.clearTimeout(timer);
+      state.controlBusy = false;
+      state.controlBusyTarget = null;
+      renderOptionalControls();
+      renderServices();
+    }
+  }
+
   function setMode(nextMode) {
     if (state.mode === nextMode) {
       return;
     }
     state.mode = nextMode;
     state.statuses.clear();
+    if (nextMode === "local" && state.controlState) {
+      applyControlStateToServiceStatuses(state.controlState);
+    }
     document.getElementById("reachability-summary").textContent =
       'Click "Check Status" to probe running services.';
     updateHeaderState();
+    renderOptionalControls();
     renderServices();
   }
 
@@ -696,11 +962,37 @@
       renderServices();
     });
 
+    document
+      .getElementById("control-start-all-btn")
+      .addEventListener("click", () =>
+        runControlAction("/api/control/groups/all/start", "all", "Started all optional services")
+      );
+    document
+      .getElementById("control-stop-all-btn")
+      .addEventListener("click", () =>
+        runControlAction("/api/control/groups/all/stop", "all", "Stopped all optional services")
+      );
+    document
+      .getElementById("control-sync-btn")
+      .addEventListener("click", () =>
+        runControlAction("/api/control/sync", "all", "Synced optional services state")
+      );
+    document
+      .getElementById("control-apply-saved-btn")
+      .addEventListener("click", () =>
+        runControlAction("/api/control/sync?apply=true", "all", "Applied saved desired state")
+      );
+
     await loadConfig();
     state.mode =
       hasAnyPublicConfig(state.config) || isBrowserOnPublicHost() ? "online" : "local";
 
+    if (state.mode === "local") {
+      await loadOptionalControlStatus();
+    }
+
     updateHeaderState();
+    renderOptionalControls();
     renderServices();
   }
 

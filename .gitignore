@@ -13,3 +13,5 @@ supabase/
 docker-data/
 *.vhdx
 archive/
+dashboard/state/*.json
+

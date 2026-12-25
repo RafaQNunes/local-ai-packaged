@@ -1,0 +1,3 @@
+handle /api/control/* {
+    reverse_proxy stack-control:8095
+}

@@ -8,6 +8,7 @@ flowchart LR
         EnvEx[".env.example"]
         Env[".env"]
         StartPy["start_services.py"]
+        ManagePy["manage_services.py"]
         Compose["docker-compose.yml"]
         PrivOv["docker-compose.override.private.yml"]
         PubOv["docker-compose.override.public.yml"]
@@ -32,10 +33,17 @@ flowchart LR
         DashHTML["dashboard/index.html"]
         DashJS["dashboard/app.js"]
         DashCSS["dashboard/styles.css"]
+        DashState["dashboard/state/services-state.json (gitignored)"]
     end
 
     subgraph AddonDir["caddy-addon/"]
         AddonKeep["caddy-addon/.gitkeep"]
+        DashApiKeep["caddy-addon/dashboard-api/.gitkeep"]
+        PrivCtrlCaddy["caddy-addon/private-control.caddy"]
+    end
+
+    subgraph TestsDir["tests/"]
+        ManageTests["tests/test_manage_services.py"]
     end
 
     subgraph ArchiveDir["archive/ (unwired)"]
@@ -72,8 +80,16 @@ flowchart LR
     Caddyfile -->|"serves /srv/dashboard"| DashHTML
     DashHTML --> DashCSS
     DashHTML --> DashJS
-    Caddyfile -->|"GET /config.json"| DashJS
+    Caddyfile -->|"GET /config.json & /state/*"| DashJS
     AddonKeep -.->|"glob import /etc/caddy/addons/*.conf"| Caddyfile
+    DashApiKeep -.->|"glob import /etc/caddy/addons/dashboard-api/*.conf"| Caddyfile
+    PrivCtrlCaddy -->|"mounted in private override only"| Caddyfile
+    PrivCtrlCaddy -->|"reverse_proxy /api/control/*"| ManagePy
+    StartPy -.->|"read-only sync post-boot"| ManagePy
+    ManagePy <-->|"atomic rw"| DashState
+    PrivOv -->|"adds docker-socket-proxy & stack-control"| ManagePy
+    ManageTests --> ManagePy
+    ManageTests --> StartPy
 ```
 
 ## Important Couplings & Suspicious Relationships
@@ -85,3 +101,4 @@ flowchart LR
 5. **Hardcoded service DNS strings**: `Caddyfile`, `docker-compose.yml`, `searxng/settings-base.yml`, and `dashboard/app.js` all hardcode Docker Compose service names (`n8n`, `open-webui`, `langflow`, `langfuse-web`, `kong`, `neo4j`, `ollama`, `qdrant`, `minio`, `redis`, `db`, `postgres`).
 6. **Runtime config contract (`Caddyfile:8-12` <-> `dashboard/app.js:174-184`)**: Both files enumerate the exact same 9 keys (`dashboard`, `n8n`, `webui`, `langflow`, `langfuse`, `supabase`, `neo4j`, `ollama`, `searxng`). Adding a proxied service requires updating both plus `docker-compose.yml:166-176` and `.env.example`.
 7. **Unwired archive (`archive/`)**: `archive/n8n_pipe.py` and workflow JSONs are not mounted or referenced by `docker-compose.yml` or `start_services.py` (only mentioned in `README.md` as manual imports).
+8. **Private-only control coupling**: `caddy-addon/private-control.caddy` uses the `.caddy` extension so the global `import /etc/caddy/addons/*.conf` never loads it; it is bind-mounted as `control.conf` solely by `docker-compose.override.private.yml`.
