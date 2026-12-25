@@ -12,11 +12,11 @@
 - **Internal Docker DNS**: Services inside the stack communicate using container/service names (`http://ollama:11434`, `http://n8n:5678`, `http://qdrant:6333`, `db:5432`), never `localhost`.
 - **Ollama Hardware Profiles**: Selected via `--profile` (`cpu`, `gpu-nvidia`, `gpu-amd`, `none`). Each profile pairs an Ollama server with an init container (`ollama-pull-llama-*`) that pulls `gemma4:e2b` and `bge-m3`.
 
-## Follow one real request
+## Follow one real request (optional archived Open WebUI -> n8n pipe)
 
 ```text
 User sends message in Open WebUI (:8080)
-→ Open WebUI invokes Pipe.pipe() in n8n_pipe.py
+→ Open WebUI invokes Pipe.pipe() (if archive/n8n_pipe.py was manually installed)
 → extract_event_info() reads chat_id from __event_emitter__.__closure__
 → asyncio.to_thread(requests.post, "http://n8n:5678/webhook/...", json={sessionId, chatInput})
 → n8n workflow processes request (optionally calling ollama:11434, qdrant:6333, searxng:8080, db:5432)

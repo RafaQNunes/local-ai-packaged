@@ -12,3 +12,4 @@ n8n/backup/*.json
 supabase/
 docker-data/
 *.vhdx
+archive/

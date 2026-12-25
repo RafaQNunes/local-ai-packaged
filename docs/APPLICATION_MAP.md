@@ -3,9 +3,11 @@
 > Architecture, services, ports, and data flows live in [`docs/codebase-map/INDEX.md`](codebase-map/INDEX.md).  
 > This document covers **workflows**, **immutable secrets**, and the **upgrade/backup runbook**.
 
-## Workflows & Integrations
+## Workflows & Integrations (Archived Locally)
 
-### Starter n8n RAG Workflows (`n8n/backup/workflows/`)
+> Starter RAG workflows, standalone webhook tool workflows, `n8n_pipe.py`, `assets/n8n-demo.gif`, and `.github/ISSUE_TEMPLATE/` were moved to the git-ignored `archive/` folder because they are not required by the core stack. The empty `./n8n/backup/` directory remains in place because `docker-compose.yml` mounts it to `/backup` inside the `n8n` container for pre-upgrade exports.
+
+### Starter n8n RAG Workflows (`archive/n8n/backup/workflows/`)
 
 | File | Trigger / Webhook | Store | Models | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -14,7 +16,7 @@
 | `V2_Local_Supabase_RAG_AI_Agent.json` | `LocalFileTrigger` (`/data/shared`) + Chat + `invoke_n8n_agent` | Supabase `documents` + `db` Chat Memory | `qwen2.5:7b-instruct-q4_K_M`, `nomic-embed-text:latest` | Requires `NODES_EXCLUDE=[]` on n8n v2+. |
 | `V3_Local_Agentic_RAG_AI_Agent.json` | `LocalFileTrigger` (`/data/shared`) + Chat + `bf4dd093-bb02-472c-9454-7ab9af97bd1d` | Postgres `documents_pg`, `document_metadata`, `document_rows` | `qwen2.5:14b-8k`, `nomic-embed-text:latest` | Requires `NODES_EXCLUDE=[]` and `qwen2.5:14b-8k` (or change node model). |
 
-### n8n Webhook Tool Workflows (`n8n-tool-workflows/`)
+### n8n Webhook Tool Workflows (`archive/n8n-tool-workflows/`)
 
 | File | Endpoint (internal DNS) | Notes |
 | :--- | :--- | :--- |

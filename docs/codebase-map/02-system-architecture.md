@@ -19,7 +19,7 @@ flowchart TB
     Caddy -->|":8008 / NEO4J_HOSTNAME"| Neo4j["neo4j (:7474 / :7687)"]
 
     subgraph AI["AI & Agent Layer"]
-        OpenWebUI -->|"n8n_pipe.py (HTTP POST)"| N8N
+        OpenWebUI -.->|"optional: archive/n8n_pipe.py (HTTP POST)"| N8N
         OpenWebUI -->|"OLLAMA_BASE_URL"| Ollama["ollama (:11434)\ncpu / gpu-nvidia / gpu-amd"]
         N8N --> Ollama
         N8N --> Qdrant["qdrant (:6333)"]
@@ -50,7 +50,7 @@ flowchart TB
 ## Architectural Layers
 
 1. **Ingress & Portal (`Caddyfile`, `dashboard/`)**: Caddy terminates TLS for public domains (`LETSENCRYPT_EMAIL`) and falls back to `:8001`–`:8008` internally (plus `:${DASHBOARD_PORT:-8090}` for the dashboard). `OLLAMA_HOSTNAME` and `SEARXNG_HOSTNAME` blocks are commented out in `Caddyfile:40-44,58-115` because neither service has built-in authentication.
-2. **AI & Orchestration**: `open-webui` provides the chat UI and can delegate turns to `n8n` via `n8n_pipe.py`. `langflow` provides a visual flow builder backed by SQLite in volume `langflow`. `ollama` is selected by Compose profile (`cpu`, `gpu-nvidia`, `gpu-amd`, or omitted with `none`). On startup, `ollama-pull-llama-*` waits for `ollama:11434` and pulls `gemma4:e2b` and `bge-m3` (`docker-compose.yml:50-56`).
+2. **AI & Orchestration**: `open-webui` provides the chat UI connected directly to `ollama` (`OLLAMA_BASE_URL=http://ollama:11434`); it can optionally delegate turns to `n8n` if the archived `archive/n8n_pipe.py` function is manually pasted into Open WebUI. `langflow` provides a visual flow builder backed by SQLite in volume `langflow`. `ollama` is selected by Compose profile (`cpu`, `gpu-nvidia`, `gpu-amd`, or omitted with `none`). On startup, `ollama-pull-llama-*` waits for `ollama:11434` and pulls `gemma4:e2b` and `bge-m3` (`docker-compose.yml:50-56`).
 3. **Dual-Database Split**:
    - `db` (from included Supabase Compose) backs Supabase and `n8n` (`docker-compose.yml:21-25`).
    - `postgres` (`postgres:17`) backs only `langfuse-web` and `langfuse-worker` (`docker-compose.yml:200,256,323-336`).

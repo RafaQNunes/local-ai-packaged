@@ -7,5 +7,5 @@
 5. **`Caddyfile`** — See how TLS, reverse proxying, commented authless services (`ollama`, `searxng`), and `/config.json` work.
 6. **`dashboard/index.html` & `dashboard/app.js`** — Understand the landing portal and its offline/online auto-detection.
 7. **`searxng/settings-base.yml`** — Verify Redis coupling and `ultrasecretkey` replacement.
-8. **`n8n_pipe.py`** — See how Open WebUI integrates with n8n webhooks over `http://n8n:5678`.
-9. **`docs/APPLICATION_MAP.md`** — Read for detailed runbooks, backup procedures, and operational notes.
+8. **`docs/APPLICATION_MAP.md`** — Read for detailed runbooks, backup procedures, and operational notes.
+9. *(Optional)* **`archive/n8n_pipe.py`** *(git-ignored, local only)* — Reference if you want to bridge Open WebUI chats to n8n webhooks over `http://n8n:5678`.

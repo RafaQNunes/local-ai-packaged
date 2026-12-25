@@ -3,8 +3,9 @@
 Persistent, evidence-based architecture map of **MyHub (`localai`)**.
 
 - **Generated**: 2026-12-23
-- **Commit**: `c6c38a5`
-- **Mode**: INIT
+- **Last updated**: 2026-12-24
+- **Commit**: `38e54ff` (plus working-tree archiving of non-essential upstream files)
+- **Mode**: UPDATE
 
 ## Start here
 
@@ -22,7 +23,7 @@ Persistent, evidence-based architecture map of **MyHub (`localai`)**.
 
 - [Stack Bootstrap & Upgrade (`start_services.py`)](./04-data-flows/stack-bootstrap.md)
 - [Dashboard Loading & Status Probing (`dashboard/`)](./04-data-flows/dashboard-loading.md)
-- [Open WebUI to n8n Pipe (`n8n_pipe.py`)](./04-data-flows/open-webui-n8n-pipe.md)
+- [Open WebUI to n8n Pipe (optional, archived at `archive/n8n_pipe.py`)](./04-data-flows/open-webui-n8n-pipe.md)
 
 ## Understanding
 

@@ -4,13 +4,13 @@ MyHub is a unified self-hosted AI development stack orchestrated with Docker Com
 
 ## Detected Archetype
 
-**Infrastructure as Code / Docker Compose Stack** combined with **Operational CLI Orchestrator** (`start_services.py`), **Static Frontend Dashboard** (`dashboard/`), and **Integration Plugin / Webhook Workflows** (`n8n_pipe.py`, `n8n-tool-workflows/`, `n8n/backup/workflows/`).
+**Infrastructure as Code / Docker Compose Stack** combined with **Operational CLI Orchestrator** (`start_services.py`) and **Static Frontend Dashboard** (`dashboard/`). Optional upstream integration artifacts (`n8n_pipe.py`, `n8n-tool-workflows/`, `n8n/backup/workflows/`, `assets/n8n-demo.gif`, `.github/ISSUE_TEMPLATE/`) were moved out of the tracked repo into the git-ignored `archive/` folder.
 
 Evidence:
 - `docker-compose.yml:1-2` includes `./supabase/docker/docker-compose.yml` and defines 13 core services, 12 named volumes, and 6 profile-scoped Ollama services.
 - `start_services.py:514-581` parses CLI flags (`--profile`, `--environment`, `--update-supabase`, `--upgrade`, `--check`) to validate `.env`, clone/update Supabase, configure SearXNG, and orchestrate Compose startup.
 - `dashboard/index.html` and `dashboard/app.js` implement a zero-dependency static SPA served by Caddy at `/srv/dashboard` with `/config.json` auto-detection.
-- `n8n_pipe.py:26-148` implements an Open WebUI `Pipe` class bridging chat messages to n8n webhooks.
+- `archive/n8n_pipe.py:26-148` (git-ignored, optional) implements an Open WebUI `Pipe` class bridging chat messages to n8n webhooks if manually installed in Open WebUI.
 
 ## Major Domains
 
@@ -18,7 +18,7 @@ Evidence:
 | :--- | :--- |
 | Orchestration & Lifecycle | `start_services.py`, `docker-compose.yml`, `docker-compose.override.private.yml`, `docker-compose.override.public.yml`, `docker-compose.override.public.supabase.yml` |
 | Reverse Proxy & Portal | `Caddyfile`, `caddy-addon/`, `dashboard/` (`index.html`, `app.js`, `styles.css`) |
-| AI & Agent Interfaces | `open-webui`, `n8n`, `langflow`, `ollama-*`, `n8n_pipe.py`, `n8n-tool-workflows/`, `n8n/backup/workflows/` |
+| AI & Agent Interfaces | `open-webui`, `n8n`, `langflow`, `ollama-*` (optional archived extras in git-ignored `archive/`: `n8n_pipe.py`, `n8n-tool-workflows/`, `n8n/backup/workflows/`) |
 | Data, Vector & Graph Stores | `supabase` (`db`, `kong`, `supavisor`, etc.), `qdrant`, `neo4j` |
 | Search & Shared Cache | `searxng`, `searxng/settings-base.yml`, `redis` (`valkey:8-alpine`) |
 | Observability & Object Storage | `langfuse-web`, `langfuse-worker`, `postgres` (dedicated), `clickhouse`, `minio` |
@@ -28,7 +28,7 @@ Evidence:
 - **Stack bootstrap / upgrade / check**: `start_services.py` (`main()` at `start_services.py:514`)
 - **HTTP / HTTPS entrypoint**: `caddy` (`Caddyfile`), publishing host ports `80` and `443` (plus `127.0.0.1:${DASHBOARD_PORT:-8090}` in private mode)
 - **User landing page**: `dashboard/index.html` + `dashboard/app.js`
-- **Open WebUI -> n8n bridge**: `n8n_pipe.py` (`Pipe.pipe()` at `n8n_pipe.py:76`)
+- **Open WebUI -> n8n bridge (optional, archived)**: `archive/n8n_pipe.py` (`Pipe.pipe()` at `archive/n8n_pipe.py:76`, git-ignored; not mounted by Compose)
 
 ## Primary Data Stores
 

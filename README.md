@@ -5,11 +5,12 @@ quickly bootstraps a fully featured Local AI and Low Code development
 environment including Ollama for your local LLMs, Open WebUI for an interface to chat with your N8N agents, and Supabase for your database, vector store, and authentication. 
 
 This is Cole's version with a couple of improvements and the addition of Supabase, Open WebUI, Langflow, Neo4j, Langfuse, SearXNG, and Caddy!
-Pre-built RAG AI Agent workflows from the video are included in `n8n/backup/workflows/` - see [Importing Starter Workflows](#importing-starter-workflows) for setup instructions.
+Pre-built RAG AI Agent workflows from the video are archived locally in the git-ignored `archive/n8n/backup/workflows/` folder (if present) - see [Importing Starter Workflows](#importing-starter-workflows) for setup instructions.
 
 **IMPORTANT**: Supabase has updated a couple environment variables so you may have to add some new default values in your .env that I have in my .env.example if you have had this project up and running already and are just pulling new changes. Specifically, you need to add "POOLER_DB_POOL_SIZE=5" to your .env. This is required if you have had the package running before June 14th.
 
 **February 26th, 2026 Update**: The latest Supabase storage container (`storage-api v1.37.8`) now requires several new environment variables. If you have already been running the Local AI Package and are pulling new changes, you need to add the following to your `.env` file:
+
 ```bash
 GLOBAL_S3_BUCKET=stub
 REGION=stub
@@ -17,6 +18,7 @@ STORAGE_TENANT_ID=stub
 S3_PROTOCOL_ACCESS_KEY_ID=625729a08b95bf1b7ff351a663f3a23c
 S3_PROTOCOL_ACCESS_KEY_SECRET=850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907
 ```
+
 These are already included in the `.env.example`, so if you are setting up for the first time you just need to copy them over. The `stub` values work fine for local file-based storage. Without these variables, the Supabase storage container will crash on startup with a "Region is missing" error.
 
 ## Important Links
@@ -35,7 +37,7 @@ These are already included in the `.env.example`, so if you are setting up for t
 
 - [WSL 2 config example](docs/.wslconfig.example) — sample memory/resource limits for Docker Desktop on Windows
 
-![n8n.io - Screenshot](https://raw.githubusercontent.com/n8n-io/self-hosted-ai-starter-kit/main/assets/n8n-demo.gif)
+![n8n.io - Screenshot](./assets/n8n-demo.gif)
 
 Curated by <https://github.com/n8n-io> and <https://github.com/coleam00>, it combines the self-hosted n8n
 platform with a curated list of compatible AI products and components to
@@ -44,6 +46,7 @@ quickly get started with building self-hosted AI workflows.
 ### Initial Dashboard Landing Page
 
 A static, zero-dependency landing page is included in `dashboard/` and served automatically by Caddy:
+
 - **Local (`--environment private`)**: Open `http://localhost:8090` (configurable via `DASHBOARD_PORT` in `.env`, bound strictly to `127.0.0.1:8090`) once containers are running, or open `dashboard/index.html` directly in your browser via `file://` while containers are stopped.
 - **Online (`--environment public`)**: Set `DASHBOARD_HOSTNAME=hub.yourdomain.com` in `.env` and open `https://hub.yourdomain.com` (standard HTTPS port `443`; port `8090` is not exposed publicly).
 
@@ -231,6 +234,7 @@ python start_services.py --profile cpu
 
 ### The environment argument
 The **start_services.py** script offers the possibility to pass one of two options for the environment argument, **private** (default environment) and **public**:
+
 - **private:** you are deploying the stack in a safe environment, hence a lot of ports can be made accessible without having to worry about security
 - **public:** the stack is deployed in a public environment, which means the attack surface should be made as small as possible. All ports except for 80 and 443 are closed
 
@@ -285,11 +289,11 @@ to the IP address of your cloud instance.
 
 ## Importing Starter Workflows
 
-This package includes pre-built n8n workflows in the `n8n/backup/workflows/` folder. To import them:
+This package can optionally use pre-built n8n workflows (moved to the local git-ignored `archive/n8n/backup/workflows/` folder; not tracked in git). To import them:
 
 1. Open n8n at <http://localhost:5678/> (or your custom domain if deployed to the cloud)
 2. Go to your workflow list and click the three-dot menu or use **Import from File**
-3. Select the JSON files from the `n8n/backup/workflows/` folder on your local machine
+3. Select the JSON files from `archive/n8n/backup/workflows/` on your local machine (if you kept the archive)
 
 For detailed instructions, see the [official n8n import/export documentation](https://docs.n8n.io/workflows/export-import/).
 
@@ -306,7 +310,7 @@ to get started.
 1. Open <http://localhost:5678/> in your browser to set up n8n. You’ll only
    have to do this once. You are NOT creating an account with n8n in the setup here,
    it is only a local account for your instance!
-2. Import a workflow from `n8n/backup/workflows/` (see [Importing Starter Workflows](#importing-starter-workflows)), then open it from your workflow list.
+2. Optionally import a workflow from the local git-ignored `archive/n8n/backup/workflows/` folder (see [Importing Starter Workflows](#importing-starter-workflows)), then open it from your workflow list.
 3. Create credentials for every service:
    
    Ollama URL: http://ollama:11434
@@ -327,8 +331,8 @@ to get started.
 7. Open <http://localhost:8080/> in your browser to set up Open WebUI (note: <http://localhost:3000/> is Langfuse).
 You’ll only have to do this once. You are NOT creating an account with Open WebUI in the 
 setup here, it is only a local account for your instance!
-8. Go to Workspace -> Functions -> Add Function -> Give name + description then paste in
-the code from `n8n_pipe.py`
+8. *(Optional)* Go to Workspace -> Functions -> Add Function -> Give name + description then paste in
+the code from the local git-ignored `archive/n8n_pipe.py` (only needed if you want to chat with an n8n workflow inside Open WebUI instead of n8n's built-in chat UI).
 
    The function is also [published here on Open WebUI's site](https://openwebui.com/f/coleam/n8n_pipe/).
 
