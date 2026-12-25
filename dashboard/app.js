@@ -40,6 +40,7 @@
           name: "n8n",
           configKey: "n8n",
           localUrl: "http://localhost:5678",
+          probePath: "/healthz",
           internalDns: "http://n8n:5678",
           description: "Workflow automation and AI agent orchestration.",
           icon: "workflow",
@@ -302,7 +303,11 @@
     if (state.mode === "local") {
       return {
         url: service.localUrl,
-        probeUrl: service.probeUrl || service.localUrl,
+        probeUrl:
+          service.probeUrl ||
+          (service.probePath
+            ? service.localUrl.replace(/\/+$/, "") + service.probePath
+            : service.localUrl),
         displayUrl: service.localUrl,
         disabled: false,
         note: null,
@@ -326,7 +331,7 @@
       const publicUrl = normalizePublicUrl(rawHost);
       return {
         url: publicUrl,
-        probeUrl: publicUrl,
+        probeUrl: service.probePath ? publicUrl + service.probePath : publicUrl,
         displayUrl: publicUrl,
         disabled: false,
         note: service.defaultCommentedInCaddy
