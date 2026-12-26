@@ -77,7 +77,7 @@ sequenceDiagram
 
 ## What is NOT in this flow
 
-- **Optional Langfuse callback (`langfuse_otel`)**: intentionally omitted from initial `litellm/config.yaml` (can be added later once `langfuse` lifecycle handling is desired).
+- **Optional Langfuse v4 callback (`langfuse_otel`)**: `docker-compose.yml` wires `LANGFUSE_OTEL_HOST=http://langfuse-web:3000`, `LITELLM_OTEL_V2=true`, `LITELLM_OTEL_LANGFUSE_SPAN_SCOPE=llm_only`, and optional `LITELLM_LANGFUSE_PUBLIC_KEY` / `LITELLM_LANGFUSE_SECRET_KEY`. `callbacks: ["langfuse_otel"]` stays commented in `litellm/config.yaml` until Langfuse v4 project keys are created (see `docs/langfuse-v4-observability.md`).
 - **Automatic digest pinning**: `docker-compose.yml:125` pins tag `v1.115.1` with a comment instructing the operator to append `@sha256:...` after pulling and verifying `cosign`.
 - **Automatic Virtual Key provisioning**: `OPEN_WEBUI_LITELLM_KEY` starts blank in `.env.example`; the operator creates a Virtual Key in `http://localhost:4000/ui` and pastes it into `.env`.
 

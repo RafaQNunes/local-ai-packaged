@@ -2,7 +2,7 @@
 
 ## What This Repository Does
 
-MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code development stack (based on `coleam00/local-ai-packaged` and `n8n-io/self-hosted-ai-starter-kit`). It combines a sparse-cloned **Supabase** stack (Postgres + pgvector, Envoy/Kong alias, Auth, Storage, Studio, Supavisor) with **Ollama** (local LLM/embedding inference), **LiteLLM Proxy** (centralized AI gateway & encrypted credential vault in Supabase schema `litellm`), **n8n** (workflow automation), **Open WebUI** (chat UI), **Langflow** (visual RAG/agent builder), **Qdrant** (vector DB), **Neo4j** (knowledge graph), **SearXNG** (metasearch), **Langfuse v3** (observability backed by Postgres, ClickHouse, MinIO, and Redis/Valkey), and **Caddy** (reverse proxy + static `dashboard/` landing page).
+MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code development stack (based on `coleam00/local-ai-packaged` and `n8n-io/self-hosted-ai-starter-kit`). It combines a sparse-cloned **Supabase** stack (Postgres + pgvector, Envoy/Kong alias, Auth, Storage, Studio, Supavisor) with **Ollama** (local LLM/embedding inference), **LiteLLM Proxy** (centralized AI gateway & encrypted credential vault in Supabase schema `litellm`), **n8n** (workflow automation), **Open WebUI** (chat UI), **Langflow** (visual RAG/agent builder), **Qdrant** (vector DB), **Neo4j** (knowledge graph), **SearXNG** (metasearch), **Langfuse v4** (observability backed by Postgres, ClickHouse `26.8-alpine`, MinIO, and Redis/Valkey), and **Caddy** (reverse proxy + static `dashboard/` landing page).
 
 ## Detected Archetypes
 
@@ -17,7 +17,7 @@ MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code 
 3. **Ingress Proxy & Landing Page**: `Caddyfile`, `caddy-addon/` (`private-control.caddy` mounted only in private mode; `dashboard-api/.gitkeep` placeholder), `dashboard/`.
 3. **AI & Agent Runtimes**: `ollama-{cpu,gpu,gpu-amd}`, `ollama-pull-llama-{cpu,gpu,gpu-amd}`, `litellm` (+ `litellm-db-init`), `n8n`, `open-webui`, `langflow`.
 4. **Data & Search**: `supabase/` (runtime sparse checkout), `qdrant`, `neo4j`, `searxng/`.
-5. **Observability & Storage (Langfuse v3)**: `langfuse-web`, `langfuse-worker`, `postgres` (`postgres:17`), `clickhouse`, `minio`, `redis` (`valkey:8-alpine`).
+5. **Observability & Storage (Langfuse v4)**: `langfuse-web`, `langfuse-worker`, `postgres` (`postgres:17`), `clickhouse` (`26.8-alpine` + `langfuse/clickhouse/` Low-RAM XML), `minio`, `redis` (`valkey:8-alpine`).
 6. **Legacy / Archived Artifacts (unwired)**: `archive/` (legacy n8n RAG workflow JSONs, tool workflow JSONs, `archive/n8n_pipe.py`, `archive/.github/`).
 
 ## Main Entry Points
@@ -31,13 +31,13 @@ MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code 
 ## Primary Data Stores
 
 - **Supabase Postgres (`db`)**: Shared by Supabase services, `n8n` (`public`), and `litellm` (isolated schema `litellm` owned by non-superuser role `litellm_app`; `docker-compose.yml:105-145`).
-- **Langfuse Postgres (`postgres`, `postgres:17`)**: Dedicated to Langfuse v3 (`docker-compose.yml:334-350`).
-- **ClickHouse (`clickhouse`)**: Analytical trace store for Langfuse v3 (`docker-compose.yml:279-305`).
-- **MinIO (`minio`)**: S3-compatible object storage for Langfuse v3 bucket `langfuse` (`docker-compose.yml:307-332`).
-- **Langflow SQLite**: Embedded SQLite DB at `/app/langflow/langflow.db` (`docker-compose.yml:72`).
-- **Qdrant (`qdrant`)**: Vector database (`docker-compose.yml:115-123`).
-- **Neo4j (`neo4j`)**: Graph database with bind-mounted `./neo4j/{logs,config,data,plugins}` (`docker-compose.yml:125-145`).
-- **Redis / Valkey (`redis`, `valkey:8-alpine`)**: Shared cache/queue for Langfuse v3, SearXNG (`db=0`), and LiteLLM exact cache (`db=1`; `litellm/config.yaml:24-28`).
+- **Langfuse Postgres (`postgres`, `postgres:17`)**: Dedicated to Langfuse v4 (`512M` memory limit).
+- **ClickHouse (`clickhouse`, `26.8-alpine`)**: Analytical trace store for Langfuse v4 (`1536M` limit + `langfuse/clickhouse/` XML overrides).
+- **MinIO (`minio`)**: S3-compatible object storage for Langfuse v4 bucket `langfuse` (`256M` limit; receives `> 2 MiB` worker overflow fields when `LANGFUSE_OBSERVATION_FIELD_OVERFLOW_ENABLED=true`).
+- **Langflow SQLite**: Embedded SQLite DB at `/app/langflow/langflow.db`.
+- **Qdrant (`qdrant`)**: Vector database.
+- **Neo4j (`neo4j`)**: Graph database with bind-mounted `./neo4j/{logs,config,data,plugins}`.
+- **Redis / Valkey (`redis`, `valkey:8-alpine`)**: Shared cache/queue for Langfuse v4, SearXNG (`db=0`), and LiteLLM exact cache (`db=1`; `litellm/config.yaml`).
 
 ## Important External Services
 
@@ -56,7 +56,7 @@ MyHub (`localai`) is a Docker Compose-orchestrated, self-hosted AI and low-code 
 ## If You Remember Only 5 Things
 
 1. Always boot through `python start_services.py` (with `--profile`), because it validates `.env`, sparse-clones `./supabase/`, copies root `.env` to `supabase/docker/.env`, generates SearXNG's secret key, and runs both stacks under `-p localai`.
-2. `db` holds Supabase + `n8n` (`public`) + LiteLLM (isolated schema `litellm`, role `litellm_app`); `postgres` (`postgres:17`) is Langfuse v3 only; `langflow` uses its own SQLite file (`/app/langflow/langflow.db`). Never mix them in backups or migrations.
+2. `db` holds Supabase + `n8n` (`public`) + LiteLLM (isolated schema `litellm`, role `litellm_app`); `postgres` (`postgres:17`) is Langfuse v4 only; `langflow` uses its own SQLite file (`/app/langflow/langflow.db`). Never mix them in backups or migrations.
 3. Inside containers (`n8n`, `open-webui`, `langflow`), always use internal Docker DNS names (`http://ollama:11434`, `http://litellm:4000/v1`, `http://kong:8000`, `db:5432`), never `localhost`.
 4. Secrets (`ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`, `LITELLM_SALT_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_DB_PASSWORD`) are immutable after first boot; `ENCRYPTION_KEY` must be 64 hex chars and `POSTGRES_PASSWORD`/`LITELLM_DB_PASSWORD` cannot contain `@`, `%`, `:`, or `/`.
 5. `dashboard/` is zero-dependency static HTML/JS that fetches `/config.json` from Caddy to choose `Local` vs `Online` URLs, uses `no-cors` probes (2200 ms timeout) where HTTP 4xx/5xx still count as "Reachable", and enables interactive optional-service toggles exclusively in private mode via `manage_services.py serve` + `docker-socket-proxy` (excluding shared `redis`).

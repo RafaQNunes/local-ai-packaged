@@ -2,7 +2,7 @@
 
 ## 1. Dual Postgres + LiteLLM Schema + Embedded SQLite
 - **`db`**: Supabase Postgres, shared by Supabase services, `n8n` (`public`), and **LiteLLM Proxy** (isolated schema `litellm` owned by non-superuser role `litellm_app`, created by `litellm-db-init` running `litellm/init-db.sh`). PostgREST only exposes `PGRST_DB_SCHEMAS` (`public,storage,graphql_public`), and `litellm/init-db.sh` explicitly revokes `litellm` from `PUBLIC`/`anon`/`authenticated`/`service_role` and revokes core Supabase schemas from `litellm_app`.
-- **`postgres`**: Dedicated `postgres:${POSTGRES_VERSION:-17}` container for Langfuse v3 only, mapped to `127.0.0.1:5433` in private mode.
+- **`postgres`**: Dedicated `postgres:${POSTGRES_VERSION:-17}` container for Langfuse v4 only (`512M` memory limit), mapped to `127.0.0.1:5433` in private mode.
 - **Langflow SQLite**: `langflow` stores state in `/app/langflow/langflow.db`, not in either Postgres container.
 
 ## 2. Immutable Secrets & URI-Safe Passwords
@@ -12,7 +12,7 @@
 - Secrets (`POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`, `LITELLM_SALT_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_DB_PASSWORD`) must not be rotated after first boot (`AGENTS.md`).
 
 ## 3. Shared Redis / Valkey (Unauthenticated)
-- `redis` (`docker.io/valkey/valkey:8-alpine`) serves Langfuse v3, SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`), and LiteLLM exact cache (`db: 1`, `litellm/config.yaml:24-28`) with empty `REDIS_AUTH` by default. Enabling `--requirepass` requires updating `REDIS_AUTH` and `searxng/settings-base.yml` together. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `litellm`, and `litellm-db-init` (`manage_services.py:115-117`).
+- `redis` (`docker.io/valkey/valkey:8-alpine`) serves Langfuse v4, SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`), and LiteLLM exact cache (`db: 1`, `litellm/config.yaml:24-28`) with empty `REDIS_AUTH` by default. Enabling `--requirepass` requires updating `REDIS_AUTH` and `searxng/settings-base.yml` together. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `litellm`, and `litellm-db-init` (`manage_services.py:115-117`).
 
 ## 4. Internal Docker DNS
 - Services communicate inside the `localai` network using Compose service names (`http://ollama:11434`, `http://kong:8000`, `http://n8n:5678`, `http://qdrant:6333`, `http://langfuse-web:3000`, `db:5432`), never `localhost`.

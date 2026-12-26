@@ -73,11 +73,11 @@ flowchart TD
             Kong --> SupaDB
         end
 
-        subgraph Obs["Observability & Storage (Langfuse v3)"]
+        subgraph Obs["Observability & Storage (Langfuse v4)"]
             LFWeb["langfuse-web :3000"]
             LFWorker["langfuse-worker :3030"]
             LFPG[("Langfuse Postgres (postgres:5432)")]
-            ClickHouse[("ClickHouse :8123/:9000")]
+            ClickHouse[("ClickHouse 26.8 :8123/:9000")]
             MinIO[("MinIO :9000/:9001")]
             Redis[("Redis / Valkey :6379")]
             LFWeb --> LFPG
@@ -127,7 +127,7 @@ flowchart TD
 
 ## Resource Limits & Startup Dependencies
 
-- **Explicit memory/CPU limits (`docker-compose.yml`)**: `langflow` (`2.0` CPUs, `2G`), `open-webui` (`3G`), `litellm` (`1.0` CPU, `1G`), `neo4j` (`1G`, heap `256M–512M`, pagecache `256M`), `langfuse-worker` (`2.0` CPUs, `2G`), `langfuse-web` (`2.0` CPUs, `2G`), `clickhouse` (`1.0` CPU, `1G`), `minio` (`0.50` CPU, `512M`).
+- **Explicit memory/CPU limits (`docker-compose.yml`)**: `langflow` (`2.0` CPUs, `2G`), `open-webui` (`3G`), `litellm` (`1.0` CPU, `1G`), `neo4j` (`1G`, heap `256M–512M`, pagecache `256M`), `langfuse-worker` (`1.0` CPU, `1G`), `langfuse-web` (`1.0` CPU, `1G`), `clickhouse` (`1.0` CPU, `1536M` with `langfuse/clickhouse/` XML overrides), `postgres` (`0.50` CPU, `512M`), `minio` (`0.50` CPU, `256M`).
 - **Healthcheck-gated startup (`depends_on: condition: service_healthy`)**:
   - `litellm-db-init` waits for `db`; `litellm` waits for `litellm-db-init` (`service_completed_successfully`) and `redis` (`service_healthy`, `docker-compose.yml:109-135`).
   - `langfuse-web` and `langfuse-worker` wait for `postgres`, `minio`, `redis`, and `clickhouse`.

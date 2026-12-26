@@ -5,7 +5,7 @@ Architecture map & runbook notes: [`docs/codebase-map/INDEX.md`](docs/codebase-m
 
 ## Project Overview
 
-Docker Compose (`-p localai`) self-hosted AI stack combining **Supabase** (`./supabase/docker/docker-compose.yml`), **Ollama**, **LiteLLM Proxy**, **n8n**, **Open WebUI**, **Langflow**, **Qdrant**, **Neo4j**, **SearXNG**, **Langfuse v3** (`langfuse-web`, `langfuse-worker`, `postgres`, `clickhouse`, `minio`), shared **Redis/Valkey**, and **Caddy** (reverse proxy + static `dashboard/`).
+Docker Compose (`-p localai`) self-hosted AI stack combining **Supabase** (`./supabase/docker/docker-compose.yml`), **Ollama**, **LiteLLM Proxy**, **n8n**, **Open WebUI**, **Langflow**, **Qdrant**, **Neo4j**, **SearXNG**, **Langfuse v4** (`langfuse-web`, `langfuse-worker`, `postgres`, `clickhouse:26.8-alpine`, `minio`), shared **Redis/Valkey**, and **Caddy** (reverse proxy + static `dashboard/`).
 
 ## Commands
 
@@ -49,7 +49,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 ## Critical Guardrails
 
-- **Dual Postgres + LiteLLM Schema**: `db` = Supabase + n8n (`public`) + **LiteLLM** (isolated schema `litellm`, non-superuser role `litellm_app` initialized by `litellm-db-init`); `postgres` (`postgres:17`) = Langfuse v3 only. Never confuse them during migrations/backups. Use `python manage_litellm.py backup` for the `litellm` schema.
+- **Dual Postgres + LiteLLM Schema**: `db` = Supabase + n8n (`public`) + **LiteLLM** (isolated schema `litellm`, non-superuser role `litellm_app` initialized by `litellm-db-init`); `postgres` (`postgres:17`) = Langfuse v4 only. Never confuse them during migrations/backups. Use `python manage_litellm.py backup` for the `litellm` schema.
 - **Immutable Secrets**: Do not rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`/`SECRET_KEY_BASE`, `LITELLM_SALT_KEY` (encrypts provider keys in DB), `LITELLM_MASTER_KEY` (`sk-...`), or `LITELLM_DB_PASSWORD` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD` or `LITELLM_DB_PASSWORD`. Never pass `LITELLM_MASTER_KEY` to `open-webui`, `n8n`, or `langflow` (use Virtual Keys instead).
 - **Shared Redis**: `redis` (`valkey:8-alpine`) serves Langfuse, SearXNG (DB `/0`), and LiteLLM exact cache (DB `/1`) with empty auth (`REDIS_AUTH`). Update `REDIS_AUTH` and `searxng/settings-base.yml` together if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `litellm`, and `litellm-db-init`.
 - **LiteLLM Supply-Chain Pinning**: Pin `ghcr.io/berriai/litellm` to an explicit release tag (and `@sha256:...` digest after pull/`cosign` verification) — never `:latest`. Keep `litellm` off `control-internal`.

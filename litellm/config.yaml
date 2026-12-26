@@ -4,12 +4,14 @@ model_list:
     litellm_params:
       model: "ollama_chat/*"
       api_base: "http://ollama:11434"
+      check_provider_endpoint: true
 
   # Dynamic wildcard routing for local Ollama embeddings and legacy /api/generate models
   - model_name: "ollama/*"
     litellm_params:
       model: "ollama/*"
       api_base: "http://ollama:11434"
+      check_provider_endpoint: true
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
@@ -28,3 +30,9 @@ litellm_settings:
     host: redis
     port: 6379
     db: 1
+  # Optional Langfuse v4 OpenTelemetry tracing:
+  # Uncomment after creating a Langfuse project and setting LITELLM_LANGFUSE_PUBLIC_KEY
+  # and LITELLM_LANGFUSE_SECRET_KEY in .env (or configure via LiteLLM UI -> Logging & Alerts).
+  # Note: When the optional 'langfuse' group is stopped via manage_services.py, OTEL export
+  # attempts will log background connection warnings without blocking LLM responses.
+  # callbacks: ["langfuse_otel"]

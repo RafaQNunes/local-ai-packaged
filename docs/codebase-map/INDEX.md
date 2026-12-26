@@ -2,8 +2,8 @@
 
 Persistent, evidence-based map of the **MyHub (`localai`)** repository: a Docker Compose-orchestrated self-hosted AI stack with a Python CLI bootstrapper and a zero-dependency static dashboard.
 
-- **Last generated**: `2026-12-25`
-- **Commit**: `a603c9d` (+ uncommitted LiteLLM integration)
+- **Last generated**: `2026-12-26`
+- **Commit**: `a603c9d` (+ LiteLLM & Langfuse v4 integration)
 - **Archetypes**: Infrastructure as Code (Docker Compose) · CLI tools (`start_services.py`, `manage_services.py`, `manage_litellm.py`) · Private HTTP Control API (`stack-control`) · Static Frontend (`dashboard/`)
 
 ## Start here
@@ -24,7 +24,8 @@ Persistent, evidence-based map of the **MyHub (`localai`)** repository: a Docker
 - [Flow 2 — Dashboard Loading & Status Probing (`dashboard/`)](./04-data-flows/dashboard-loading.md) — Static render, `/config.json` fetch, mode auto-detection, `no-cors` probes, filter, and clipboard fallback.
 - [Flow 3 — Caddy Ingress & Routing (`Caddyfile`)](./04-data-flows/caddy-ingress-and-routing.md) — Host listeners, `/config.json` responder, `/state/*` and `/api/control/*` private wiring, active vs. commented reverse proxies, `caddy-addon/*.conf`, and public port resets.
 - [Flow 4 — Optional Services Control (`manage_services.py` & `stack-control`)](./04-data-flows/optional-services-control.md) — Independent CLI + private HTTP API (`docker-socket-proxy`), staged `langfuse` lifecycle, `redis` exclusion, and synchronized gitignored state JSON.
-- [Flow 5 — LiteLLM Gateway & Key Management (`litellm/` & `manage_litellm.py`)](./04-data-flows/litellm-gateway-and-keys.md) — Least-privilege Supabase schema `litellm`, wildcard Ollama routing, Redis DB `/1` cache, Open WebUI virtual key integration, backup/restore, and masked vs. decrypted key export.
+- [Flow 5 — LiteLLM Gateway & Key Management (`litellm/` & `manage_litellm.py`)](./04-data-flows/litellm-gateway-and-keys.md) — Least-privilege Supabase schema `litellm`, wildcard Ollama routing, Redis DB `/1` cache, Open WebUI virtual key integration, opt-in `langfuse_otel` v4 tracing, backup/restore, and masked vs. decrypted key export.
+- [Langfuse v4 Observability & Low-RAM Guide](../langfuse-v4-observability.md) — Clean-start v4 cutover, `4.25G` RAM tuning (`langfuse/clickhouse/*.xml`), and LiteLLM / Langflow / Open WebUI / n8n tracing setup.
 
 ## Understanding
 

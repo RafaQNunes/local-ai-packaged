@@ -1,0 +1,14 @@
+<clickhouse>
+    <!-- Cap ClickHouse server memory usage relative to container RAM -->
+    <max_server_memory_usage_to_ram_ratio>0.75</max_server_memory_usage_to_ram_ratio>
+    <mark_cache_size>134217728</mark_cache_size> <!-- 128 MiB -->
+    <uncompressed_cache_size>67108864</uncompressed_cache_size> <!-- 64 MiB -->
+
+    <!-- Scale down concurrency and background pools for single-node lab usage -->
+    <max_concurrent_queries>16</max_concurrent_queries>
+    <background_pool_size>4</background_pool_size>
+    <!-- Keep pool * ratio >= 25 so ClickHouse 26.8 PROJECTION creation passes sanityCheck -->
+    <background_merges_mutations_concurrency_ratio>8</background_merges_mutations_concurrency_ratio>
+    <background_move_pool_size>2</background_move_pool_size>
+    <background_schedule_pool_size>16</background_schedule_pool_size>
+</clickhouse>

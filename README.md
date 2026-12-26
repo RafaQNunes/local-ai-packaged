@@ -35,11 +35,15 @@ OPEN_WEBUI_LITELLM_KEY=
 
 See [LiteLLM Gateway (`manage_litellm.py`)](#litellm-gateway-manage_litellmpy) below for backup, restore, and key export commands.
 
+**December 26th, 2026 Update (Langfuse v4 + Low-RAM Tuning)**: **Langfuse** has been upgraded to **v4** (`langfuse/langfuse:4`, `langfuse/langfuse-worker:4`, and `clickhouse/clickhouse-server:26.8-alpine`) with a **`4.25G` total RAM ceiling** (`langfuse/clickhouse/` XML overrides + MinIO overflow offloading for payloads `> 2 MiB`) and opt-in `langfuse_otel` / Langflow tracing hooks. See [docs/langfuse-v4-observability.md](docs/langfuse-v4-observability.md) for the clean-start cutover steps and integration guide (LiteLLM, Langflow, Open WebUI, n8n).
+
 ## Important Links
 
 - [Original Local AI Package](https://github.com/coleam00/local-ai-packaged/)  from Colen Medim
 
 - [Original Local AI Starter Kit](https://github.com/n8n-io/self-hosted-ai-starter-kit) by the n8n team
+
+- [Langfuse v4 Observability & Low-RAM Guide](docs/langfuse-v4-observability.md) — clean-start cutover, ClickHouse XML tuning, and LiteLLM / Langflow / Open WebUI / n8n tracing setup
 
 - [Architecture & codebase map](docs/codebase-map/INDEX.md) — system diagrams, data flows, key files, immutable secrets, and backup/upgrade commands
 
@@ -135,7 +139,7 @@ results from up to 229 search services. Users are neither tracked nor profiled, 
 
 ✅ [**Caddy**](https://caddyserver.com/) - Managed HTTPS/TLS for custom domains
 
-✅ [**Langfuse**](https://langfuse.com/) - Open source LLM engineering platform for agent observability
+✅ [**Langfuse v4**](https://langfuse.com/) - Open source LLM engineering platform for agent observability, evaluations, and prompt management (with Low-RAM ClickHouse tuning)
 
 ## Prerequisites
 

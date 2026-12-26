@@ -50,9 +50,16 @@ flowchart LR
         LitellmExports["litellm/exports/ (gitignored)"]
     end
 
+    subgraph LangfuseDir["langfuse/clickhouse/"]
+        CHLowMem["config.d/low-memory.xml"]
+        CHDisableLogs["config.d/disable-logs.xml"]
+        CHUserProfile["users.d/low-memory-profile.xml"]
+    end
+
     subgraph TestsDir["tests/"]
         ManageTests["tests/test_manage_services.py"]
         LitellmTests["tests/test_litellm_integration.py"]
+        LangfuseV4Tests["tests/test_langfuse_v4_config.py"]
     end
 
     subgraph ArchiveDir["archive/ (unwired)"]
@@ -107,6 +114,11 @@ flowchart LR
     LitellmTests --> ManageLitellmPy
     LitellmTests --> ManagePy
     LitellmTests --> StartPy
+    CHLowMem -->|"mounted ro"| Compose
+    CHDisableLogs -->|"mounted ro"| Compose
+    CHUserProfile -->|"mounted ro"| Compose
+    LangfuseV4Tests --> Compose
+    LangfuseV4Tests --> ManagePy
 ```
 
 ## Important Couplings & Suspicious Relationships
