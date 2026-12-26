@@ -42,6 +42,8 @@ flowchart TD
 
         subgraph AI["AI & Agent Runtimes"]
             WebUI["Open WebUI :8080"]
+            LiteLLM["LiteLLM Proxy :4000"]
+            LiteLLMInit["litellm-db-init (oneshot)"]
             N8N["n8n :5678 (NODES_EXCLUDE=[])"]
             Langflow["Langflow :7860"]
             LFSQLite[("SQLite langflow.db")]
@@ -49,6 +51,9 @@ flowchart TD
             OllamaInit["ollama-pull-llama (init)"]
             Langflow --> LFSQLite
             OllamaInit -->|"polls & pulls gemma4:e2b, bge-m3"| Ollama
+            LiteLLMInit -->|"creates role litellm_app & schema"| SupaDB
+            LiteLLM -->|"wildcard ollama_chat/* & ollama/*"| Ollama
+            WebUI -->|"OPENAI_API_BASE_URL (Virtual Key)"| LiteLLM
             WebUI --> Ollama
             N8N --> Ollama
             Langflow --> Ollama
@@ -100,10 +105,13 @@ flowchart TD
     Caddy --> Neo4j
     Caddy --> LFWeb
     Caddy -.->|"commented in Caddyfile"| Ollama
+    Caddy -.->|"commented in Caddyfile"| LiteLLM
     Caddy -.->|"commented in Caddyfile"| SearXNG
     class Addons unwired;
 
     N8N --> SupaDB
+    LiteLLM -->|"litellm_app (?schema=litellm)"| SupaDB
+    LiteLLM -->|"exact cache (db=1)"| Redis
     SearXNG --> Redis
 ```
 
@@ -119,9 +127,10 @@ flowchart TD
 
 ## Resource Limits & Startup Dependencies
 
-- **Explicit memory/CPU limits (`docker-compose.yml`)**: `langflow` (`2.0` CPUs, `2G`), `open-webui` (`3G`), `neo4j` (`1G`, heap `256M–512M`, pagecache `256M`), `langfuse-worker` (`2.0` CPUs, `2G`), `langfuse-web` (`2.0` CPUs, `2G`), `clickhouse` (`1.0` CPU, `1G`), `minio` (`0.50` CPU, `512M`).
+- **Explicit memory/CPU limits (`docker-compose.yml`)**: `langflow` (`2.0` CPUs, `2G`), `open-webui` (`3G`), `litellm` (`1.0` CPU, `1G`), `neo4j` (`1G`, heap `256M–512M`, pagecache `256M`), `langfuse-worker` (`2.0` CPUs, `2G`), `langfuse-web` (`2.0` CPUs, `2G`), `clickhouse` (`1.0` CPU, `1G`), `minio` (`0.50` CPU, `512M`).
 - **Healthcheck-gated startup (`depends_on: condition: service_healthy`)**:
-  - `langfuse-web` and `langfuse-worker` wait for `postgres`, `minio`, `redis`, and `clickhouse` (`docker-compose.yml:191-200,257`).
-  - `searxng` waits for `redis` (`docker-compose.yml:382-384`).
+  - `litellm-db-init` waits for `db`; `litellm` waits for `litellm-db-init` (`service_completed_successfully`) and `redis` (`service_healthy`, `docker-compose.yml:109-135`).
+  - `langfuse-web` and `langfuse-worker` wait for `postgres`, `minio`, `redis`, and `clickhouse`.
+  - `searxng` waits for `redis`.
   - `ollama-pull-llama-*` only uses plain `depends_on` (not `service_healthy`) and polls `OLLAMA_HOST=ollama:11434 ollama list` every 2 s (`docker-compose.yml:59,432-445`).
 - **Capability hardening (`cap_drop: ALL`)**: Active on `caddy` (`+NET_BIND_SERVICE`, `docker-compose.yml:177-180`) and `redis` (`+SETGID, SETUID, DAC_OVERRIDE`, `docker-compose.yml:362-367`). On `searxng`, `cap_drop: ALL` is **currently commented out** (`docker-compose.yml:393-398`) pending creation of `searxng/uwsgi.ini`.

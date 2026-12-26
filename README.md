@@ -4,7 +4,7 @@
 quickly bootstraps a fully featured Local AI and Low Code development
 environment including Ollama for your local LLMs, Open WebUI for an interface to chat with your N8N agents, and Supabase for your database, vector store, and authentication. 
 
-This is Cole's version with a couple of improvements and the addition of Supabase, Open WebUI, Langflow, Neo4j, Langfuse, SearXNG, and Caddy!
+This is Cole's version with a couple of improvements and the addition of Supabase, Open WebUI, LiteLLM Proxy, Langflow, Neo4j, Langfuse, SearXNG, and Caddy!
 Pre-built RAG AI Agent workflows from the video are archived locally in the git-ignored `archive/n8n/backup/workflows/` folder (if present) - see [Importing Starter Workflows](#importing-starter-workflows) for setup instructions.
 
 **IMPORTANT**: Supabase has updated a couple environment variables so you may have to add some new default values in your .env that I have in my .env.example if you have had this project up and running already and are just pulling new changes. Specifically, you need to add "POOLER_DB_POOL_SIZE=5" to your .env. This is required if you have had the package running before June 14th.
@@ -21,11 +21,23 @@ S3_PROTOCOL_ACCESS_KEY_SECRET=850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6
 
 These are already included in the `.env.example`, so if you are setting up for the first time you just need to copy them over. The `stub` values work fine for local file-based storage. Without these variables, the Supabase storage container will crash on startup with a "Region is missing" error.
 
+**December 25th, 2026 Update (LiteLLM Gateway)**: **LiteLLM Proxy (`v1.115.1`)** is now included as the centralized OpenAI-compatible AI gateway, storing encrypted provider API keys and virtual key usage inside an isolated `litellm` schema in Supabase Postgres (`supabase-db`) via a dedicated non-superuser role (`litellm_app`). If you are pulling these changes onto an existing `.env`, add the following variables before running `start_services.py` (generate unique random values; do not use `@`, `%`, `:`, or `/` in `LITELLM_DB_PASSWORD`):
+
+```bash
+LITELLM_MASTER_KEY=sk-<generate-64-hex>
+LITELLM_SALT_KEY=sk-<generate-64-hex>
+LITELLM_DB_PASSWORD=<uri-safe-password>
+LITELLM_UI_USERNAME=admin
+LITELLM_UI_PASSWORD=<strong-ui-password>
+# Optional: paste a LiteLLM Virtual Key for Open WebUI (NEVER use LITELLM_MASTER_KEY)
+OPEN_WEBUI_LITELLM_KEY=
+```
+
+See [LiteLLM Gateway (`manage_litellm.py`)](#litellm-gateway-manage_litellmpy) below for backup, restore, and key export commands.
+
 ## Important Links
 
-- [Local AI community](https://thinktank.ottomator.ai/c/local-ai/18) forum over in the oTTomator Think Tank
-
-- [GitHub Kanban board](https://github.com/users/coleam00/projects/2/views/1) for feature implementation and bug squashing.
+- [Original Local AI Package](https://github.com/coleam00/local-ai-packaged/)  from Colen Medim
 
 - [Original Local AI Starter Kit](https://github.com/n8n-io/self-hosted-ai-starter-kit) by the n8n team
 
@@ -67,6 +79,29 @@ python manage_services.py sync --apply-desired   # Reconcile Docker to saved des
 - In `--environment public`, neither `docker-socket-proxy`, `stack-control`, nor `/api/control/*` is deployed, and the Dashboard hides the control panel automatically.
 - Runtime state is persisted locally in `dashboard/state/services-state.json` (gitignored).
 - In `--environment private`, `docker-compose.override.private.yml` overrides `restart: unless-stopped` on `neo4j`, `langfuse-web`, `langfuse-worker`, `clickhouse`, and `minio` (keeping `docker-compose.yml` untouched) and sets `RECONCILE_ON_START=true` on `stack-control` so disabled services stay stopped and enabled services start to match `dashboard/state/services-state.json` across Docker restarts.
+- Core services (`redis`, `caddy`, `db`, `litellm`, and `litellm-db-init`) are explicitly excluded from optional group control.
+
+### LiteLLM Gateway (`manage_litellm.py`)
+
+LiteLLM Proxy (`ghcr.io/berriai/litellm:v1.115.1`, running as `nonroot` UID `65532` with `cap_drop: ALL`) centralizes model routing, virtual keys, budgets, and provider credentials:
+
+- **Local UI & API (`--environment private`)**: Admin UI at `http://localhost:4000/ui` (bound to `127.0.0.1:4000`); internal OpenAI-compatible DNS at `http://litellm:4000/v1`.
+- **Public access (`--environment public`)**: Commented out in `Caddyfile` by default. Only uncomment `{$LITELLM_HOSTNAME}` after setting a strong `LITELLM_UI_PASSWORD`, `LITELLM_MASTER_KEY`, and `LITELLM_SALT_KEY`.
+- **Isolated Supabase schema**: On startup, the oneshot `litellm-db-init` container runs `litellm/init-db.sh` to create the non-superuser role `litellm_app` and schema `litellm` in `supabase-db` (visible in Supabase Studio, revoked from `PUBLIC`/`anon`/`authenticated`/`service_role`, and isolated from core Supabase schemas).
+- **Zero-config Ollama & Redis cache**: `litellm/config.yaml` uses wildcard routes (`ollama_chat/*` and `ollama/*`) so any pulled Ollama model works automatically, and reuses the shared Valkey/Redis container on DB `/1` for exact response caching (keeping SearXNG isolated on DB `/0`).
+- **Supply-chain pinning**: Never switch `litellm` to `:latest`. After your first pull / `cosign` verification, pin the immutable `@sha256:...` digest in `docker-compose.yml`.
+
+Use `manage_litellm.py` (stdlib-only Python) to back up, restore, or export data from the `litellm` schema (outputs go to gitignored `litellm/backups/` and `litellm/exports/`):
+
+```bash
+python manage_litellm.py backup                                       # Dump schema 'litellm' to litellm/backups/
+python manage_litellm.py restore --input <dump.sql> --confirm         # Restore dump into supabase-db (supports --dry-run)
+python manage_litellm.py export-keys                                  # Export masked models, credentials & virtual key metadata
+python manage_litellm.py export-keys --include-secrets --format yaml  # Export decrypted provider API keys (YAML or JSON)
+```
+
+> [!IMPORTANT]
+> Never rotate or lose `LITELLM_SALT_KEY` after registering models or credentials in the UI — it encrypts provider API keys at rest in the database. Note that LiteLLM **Virtual Keys** are stored as SHA-256 hashes and cannot be reversed by `export-keys`; use `manage_litellm.py backup` to preserve active virtual keys.
 
 ### What’s included
 
@@ -81,6 +116,10 @@ and run the latest local LLMs
 
 ✅ [**Open WebUI**](https://openwebui.com/) - ChatGPT-like interface to
 privately interact with your local models and N8N agents
+
+✅ [**LiteLLM Proxy**](https://docs.litellm.ai/) - OpenAI-compatible AI gateway
+with virtual keys, budgets, Redis exact caching, and encrypted provider credentials
+stored in Supabase Postgres (schema `litellm`)
 
 ✅ [**Langflow**](https://www.langflow.org/) - Visual low-code AI agent
 and RAG builder that pairs very well with n8n
@@ -162,6 +201,16 @@ Before running the services, you need to set up your environment variables for S
    NEXTAUTH_SECRET=
    NEXTAUTH_URL=http://localhost:3000
    ENCRYPTION_KEY=           # Must be 64 hex chars (e.g. `openssl rand -hex 32`)
+
+   ############
+   # LiteLLM Gateway (persisted in Supabase schema 'litellm')
+   ############
+   LITELLM_MASTER_KEY=       # Must start with 'sk-' (never pass to client apps)
+   LITELLM_SALT_KEY=         # Immutable >= 32 chars (encrypts provider API keys in DB)
+   LITELLM_DB_PASSWORD=      # Avoid '@', '%', ':', and '/' characters
+   LITELLM_UI_USERNAME=admin
+   LITELLM_UI_PASSWORD=
+   OPEN_WEBUI_LITELLM_KEY=   # Optional: paste a Virtual Key after first boot
    ```
 
 > [!IMPORTANT]
@@ -193,6 +242,8 @@ Before running the services, you need to set up your environment variables for S
    # Optional (commented out in Caddyfile by default because they have no built-in auth):
    # OLLAMA_HOSTNAME=ollama.yourdomain.com
    # SEARXNG_HOSTNAME=searxng.yourdomain.com
+   # Optional (commented out in Caddyfile by default; enable only with strong LITELLM_UI_PASSWORD):
+   # LITELLM_HOSTNAME=litellm.yourdomain.com
    ```
 
 ---
@@ -361,7 +412,13 @@ the code [published here on Open WebUI's site](https://openwebui.com/f/coleam/n8
 10. Toggle the function on and now it will be available in your model dropdown in the top left! 
 
 To open n8n at any time, visit <http://localhost:5678/> in your browser.
-To open Open WebUI at any time, visit <http://localhost:8080/> (and Langfuse at <http://localhost:3000/>).
+To open Open WebUI at any time, visit <http://localhost:8080/>, LiteLLM Gateway Admin UI at <http://localhost:4000/ui>, and Langfuse at <http://localhost:3000/>.
+
+To route Open WebUI through LiteLLM without exposing `LITELLM_MASTER_KEY`:
+
+1. Open <http://localhost:4000/ui> and sign in with `LITELLM_UI_USERNAME` / `LITELLM_UI_PASSWORD`.
+2. Add your provider API keys/models directly in the LiteLLM UI (saved encrypted in Supabase schema `litellm`).
+3. Create a dedicated **Virtual Key** for Open WebUI (optionally with budget/model limits), paste it into `OPEN_WEBUI_LITELLM_KEY` in `.env`, and recreate `open-webui`. Inside `n8n` and `langflow`, use `http://litellm:4000/v1` with their own Virtual Keys.
 
 With your n8n instance, you’ll have access to over 400 integrations and a
 suite of basic and advanced AI nodes such as

@@ -9,6 +9,7 @@ flowchart LR
         Env[".env"]
         StartPy["start_services.py"]
         ManagePy["manage_services.py"]
+        ManageLitellmPy["manage_litellm.py"]
         Compose["docker-compose.yml"]
         PrivOv["docker-compose.override.private.yml"]
         PubOv["docker-compose.override.public.yml"]
@@ -42,8 +43,16 @@ flowchart LR
         PrivCtrlCaddy["caddy-addon/private-control.caddy"]
     end
 
+    subgraph LitellmDir["litellm/"]
+        LitellmCfg["litellm/config.yaml"]
+        LitellmInit["litellm/init-db.sh"]
+        LitellmBackups["litellm/backups/ (gitignored)"]
+        LitellmExports["litellm/exports/ (gitignored)"]
+    end
+
     subgraph TestsDir["tests/"]
         ManageTests["tests/test_manage_services.py"]
+        LitellmTests["tests/test_litellm_integration.py"]
     end
 
     subgraph ArchiveDir["archive/ (unwired)"]
@@ -90,6 +99,14 @@ flowchart LR
     PrivOv -->|"adds docker-socket-proxy & stack-control"| ManagePy
     ManageTests --> ManagePy
     ManageTests --> StartPy
+    LitellmInit -.->|"CRLF->LF on Windows"| StartPy
+    LitellmCfg -->|"mounted ro"| Compose
+    LitellmInit -->|"mounted ro"| Compose
+    ManageLitellmPy -->|"pg_dump / restore"| LitellmBackups
+    ManageLitellmPy -->|"export-keys"| LitellmExports
+    LitellmTests --> ManageLitellmPy
+    LitellmTests --> ManagePy
+    LitellmTests --> StartPy
 ```
 
 ## Important Couplings & Suspicious Relationships
@@ -99,6 +116,6 @@ flowchart LR
 3. **Shared `.env` broadcast (`start_services.py:228-241`)**: Root `.env` is unconditionally copied over `supabase/docker/.env` on every non-`--check` run, overwriting any manual edits made inside `supabase/docker/.env`.
 4. **Shared Redis (`searxng/settings-base.yml:10-11`, `docker-compose.yml:240-242`)**: Both Langfuse and SearXNG use `redis://redis:6379/0` with empty `REDIS_AUTH`; enabling Redis auth requires updating both `.env` and `searxng/settings-base.yml` / `settings.yml`.
 5. **Hardcoded service DNS strings**: `Caddyfile`, `docker-compose.yml`, `searxng/settings-base.yml`, and `dashboard/app.js` all hardcode Docker Compose service names (`n8n`, `open-webui`, `langflow`, `langfuse-web`, `kong`, `neo4j`, `ollama`, `qdrant`, `minio`, `redis`, `db`, `postgres`).
-6. **Runtime config contract (`Caddyfile:8-12` <-> `dashboard/app.js:174-184`)**: Both files enumerate the exact same 9 keys (`dashboard`, `n8n`, `webui`, `langflow`, `langfuse`, `supabase`, `neo4j`, `ollama`, `searxng`). Adding a proxied service requires updating both plus `docker-compose.yml:166-176` and `.env.example`.
+6. **Runtime config contract (`Caddyfile:11` <-> `dashboard/app.js`)**: Both files enumerate the exact same 10 keys (`dashboard`, `n8n`, `webui`, `langflow`, `langfuse`, `supabase`, `neo4j`, `ollama`, `searxng`, `litellm`). Adding a proxied service requires updating both plus `docker-compose.yml` and `.env.example`.
 7. **Unwired archive (`archive/`)**: `archive/n8n_pipe.py` and workflow JSONs are not mounted or referenced by `docker-compose.yml` or `start_services.py` (only mentioned in `README.md` as manual imports).
 8. **Private-only control coupling**: `caddy-addon/private-control.caddy` uses the `.caddy` extension so the global `import /etc/caddy/addons/*.conf` never loads it; it is bind-mounted as `control.conf` solely by `docker-compose.override.private.yml`.

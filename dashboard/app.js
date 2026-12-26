@@ -19,6 +19,8 @@
       '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>',
     hardDrive:
       '<line x1="22" y1="12" x2="2" y2="12"></line><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><line x1="6" y1="16" x2="6.01" y2="16"></line><line x1="10" y1="16" x2="10.01" y2="16"></line>',
+    gateway:
+      '<rect x="3" y="3" width="6" height="6" rx="1"></rect><rect x="15" y="3" width="6" height="6" rx="1"></rect><rect x="9" y="15" width="6" height="6" rx="1"></rect><path d="M6 9v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 13v2"></path>',
   };
 
   const SERVICE_GROUPS = [
@@ -63,6 +65,18 @@
           description: "Local LLM & embedding inference endpoint.",
           icon: "cpu",
           onlineNote: "Commented in Caddyfile by default (no built-in auth).",
+          defaultCommentedInCaddy: true,
+        },
+        {
+          id: "litellm",
+          name: "LiteLLM Gateway",
+          configKey: "litellm",
+          localUrl: "http://localhost:4000/ui",
+          probeUrl: "http://localhost:4000/health/liveliness",
+          internalDns: "http://litellm:4000/v1",
+          description: "Unified AI gateway, virtual keys, budgets, and provider credential vault.",
+          icon: "gateway",
+          onlineNote: "Commented in Caddyfile by default (enable only with strong LITELLM_UI_PASSWORD).",
           defaultCommentedInCaddy: true,
         },
       ],
@@ -173,6 +187,18 @@
       value: "python manage_services.py sync --apply-desired",
     },
     {
+      label: "Backup LiteLLM schema (Supabase DB)",
+      value: "python manage_litellm.py backup",
+    },
+    {
+      label: "Export LiteLLM keys (masked)",
+      value: "python manage_litellm.py export-keys",
+    },
+    {
+      label: "Export LiteLLM provider keys (decrypted YAML)",
+      value: "python manage_litellm.py export-keys --include-secrets --format yaml",
+    },
+    {
       label: "Upgrade images & restart",
       value: "python start_services.py --profile gpu-nvidia --environment private --upgrade",
     },
@@ -185,6 +211,7 @@
 
   const INTERNAL_DNS_ITEMS = [
     { label: "Ollama", value: "http://ollama:11434" },
+    { label: "LiteLLM Gateway (OpenAI API)", value: "http://litellm:4000/v1" },
     { label: "n8n", value: "http://n8n:5678" },
     { label: "Qdrant", value: "http://qdrant:6333" },
     { label: "Kong (Supabase)", value: "http://kong:8000" },
@@ -202,6 +229,7 @@
     "neo4j",
     "ollama",
     "searxng",
+    "litellm",
   ];
 
   const state = {

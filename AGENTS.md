@@ -5,7 +5,7 @@ Architecture map & runbook notes: [`docs/codebase-map/INDEX.md`](docs/codebase-m
 
 ## Project Overview
 
-Docker Compose (`-p localai`) self-hosted AI stack combining **Supabase** (`./supabase/docker/docker-compose.yml`), **Ollama**, **n8n**, **Open WebUI**, **Langflow**, **Qdrant**, **Neo4j**, **SearXNG**, **Langfuse v3** (`langfuse-web`, `langfuse-worker`, `postgres`, `clickhouse`, `minio`), shared **Redis/Valkey**, and **Caddy** (reverse proxy + static `dashboard/`).
+Docker Compose (`-p localai`) self-hosted AI stack combining **Supabase** (`./supabase/docker/docker-compose.yml`), **Ollama**, **LiteLLM Proxy**, **n8n**, **Open WebUI**, **Langflow**, **Qdrant**, **Neo4j**, **SearXNG**, **Langfuse v3** (`langfuse-web`, `langfuse-worker`, `postgres`, `clickhouse`, `minio`), shared **Redis/Valkey**, and **Caddy** (reverse proxy + static `dashboard/`).
 
 ## Commands
 
@@ -19,6 +19,10 @@ python manage_services.py status                                          # Opti
 python manage_services.py stop langfuse                                  # Stop optional group (neo4j|langflow|qdrant|langfuse|all)
 python manage_services.py start langfuse                                 # Start optional group (staged health wait for langfuse)
 python manage_services.py sync --apply-desired                           # Reconcile Docker to saved dashboard/state/services-state.json
+python manage_litellm.py backup                                           # Dump Supabase schema 'litellm' to litellm/backups/
+python manage_litellm.py restore --input <dump.sql> --confirm             # Restore 'litellm' schema dump into supabase-db
+python manage_litellm.py export-keys                                      # Export masked models, credentials & virtual key metadata
+python manage_litellm.py export-keys --include-secrets --format yaml      # Export decrypted provider API keys (gitignored)
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down
 ```
 
@@ -32,6 +36,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 | `stack-control` (private only) | `http://stack-control:8095` | internal via `/api/control/*` |
 | `n8n` | `http://n8n:5678` | `127.0.0.1:5678` |
 | `open-webui` | `http://open-webui:8080` | `127.0.0.1:8080` |
+| `litellm` | `http://litellm:4000` | `127.0.0.1:4000` |
 | `langflow` | `http://langflow:7860` | `127.0.0.1:7860` |
 | `ollama` (`ollama-*`) | `http://ollama:11434` | `127.0.0.1:11434` |
 | `kong` (Supabase) | `http://kong:8000` | `0.0.0.0:8000` / `8443` |
@@ -44,9 +49,10 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 ## Critical Guardrails
 
-- **Dual Postgres**: `db` = Supabase + n8n; `postgres` (`postgres:17`) = Langfuse v3 only. Never confuse them during migrations/backups.
-- **Immutable Secrets**: Do not rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, or `VAULT_ENC_KEY`/`SECRET_KEY_BASE` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD`.
-- **Shared Redis**: `redis` (`valkey:8-alpine`) serves both Langfuse and SearXNG with empty auth (`REDIS_AUTH`). Update both `REDIS_AUTH` and `searxng/settings-base.yml` if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis` from the `langfuse` optional group.
+- **Dual Postgres + LiteLLM Schema**: `db` = Supabase + n8n (`public`) + **LiteLLM** (isolated schema `litellm`, non-superuser role `litellm_app` initialized by `litellm-db-init`); `postgres` (`postgres:17`) = Langfuse v3 only. Never confuse them during migrations/backups. Use `python manage_litellm.py backup` for the `litellm` schema.
+- **Immutable Secrets**: Do not rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`/`SECRET_KEY_BASE`, `LITELLM_SALT_KEY` (encrypts provider keys in DB), `LITELLM_MASTER_KEY` (`sk-...`), or `LITELLM_DB_PASSWORD` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD` or `LITELLM_DB_PASSWORD`. Never pass `LITELLM_MASTER_KEY` to `open-webui`, `n8n`, or `langflow` (use Virtual Keys instead).
+- **Shared Redis**: `redis` (`valkey:8-alpine`) serves Langfuse, SearXNG (DB `/0`), and LiteLLM exact cache (DB `/1`) with empty auth (`REDIS_AUTH`). Update `REDIS_AUTH` and `searxng/settings-base.yml` together if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `litellm`, and `litellm-db-init`.
+- **LiteLLM Supply-Chain Pinning**: Pin `ghcr.io/berriai/litellm` to an explicit release tag (and `@sha256:...` digest after pull/`cosign` verification) — never `:latest`. Keep `litellm` off `control-internal`.
 - **Private-Only Control Plane**: `docker-socket-proxy` and `stack-control` live exclusively in `docker-compose.override.private.yml` on internal network `control-internal` and mount `caddy-addon/private-control.caddy` only in private mode. Never add them to `docker-compose.yml` or public overrides.
 - **Container DNS**: Inside n8n, Open WebUI, and Langflow, use internal DNS names, never `localhost`.
 - **Do Not Rename Services**: `Caddyfile`, `searxng/settings-base.yml`, `start_services.py`, and workflows hardcode service names.

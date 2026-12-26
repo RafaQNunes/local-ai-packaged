@@ -1,17 +1,18 @@
 # Key Concepts
 
-## 1. Dual Postgres + Embedded SQLite
-- **`db`**: Supabase Postgres, also used as `n8n`'s database (`DB_TYPE=postgresdb`, `DB_POSTGRESDB_HOST=db`, `DB_POSTGRESDB_DATABASE=postgres`, `docker-compose.yml:21-25`).
-- **`postgres`**: Dedicated `postgres:${POSTGRES_VERSION:-17}` container for Langfuse v3 only (`docker-compose.yml:334-350`), mapped to `127.0.0.1:5433` in private mode (`docker-compose.override.private.yml:47-49`).
-- **Langflow SQLite**: `langflow` stores state in `/app/langflow/langflow.db` (`docker-compose.yml:72`), not in either Postgres container.
+## 1. Dual Postgres + LiteLLM Schema + Embedded SQLite
+- **`db`**: Supabase Postgres, shared by Supabase services, `n8n` (`public`), and **LiteLLM Proxy** (isolated schema `litellm` owned by non-superuser role `litellm_app`, created by `litellm-db-init` running `litellm/init-db.sh`). PostgREST only exposes `PGRST_DB_SCHEMAS` (`public,storage,graphql_public`), and `litellm/init-db.sh` explicitly revokes `litellm` from `PUBLIC`/`anon`/`authenticated`/`service_role` and revokes core Supabase schemas from `litellm_app`.
+- **`postgres`**: Dedicated `postgres:${POSTGRES_VERSION:-17}` container for Langfuse v3 only, mapped to `127.0.0.1:5433` in private mode.
+- **Langflow SQLite**: `langflow` stores state in `/app/langflow/langflow.db`, not in either Postgres container.
 
-## 2. Immutable Secrets & URI-Safe `POSTGRES_PASSWORD`
-- `ENCRYPTION_KEY` must match `^[0-9a-fA-F]{64}$` (`start_services.py:87-94`).
-- `POSTGRES_PASSWORD` must not contain `@`, `%`, `:`, or `/` because it is interpolated raw into `DATABASE_URL` URIs (`docker-compose.yml:203`, `start_services.py:96-102`).
-- Secrets (`POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`) must not be rotated after first boot (`AGENTS.md`).
+## 2. Immutable Secrets & URI-Safe Passwords
+- `ENCRYPTION_KEY` must match `^[0-9a-fA-F]{64}$`.
+- `POSTGRES_PASSWORD` and `LITELLM_DB_PASSWORD` must not contain `@`, `%`, `:`, or `/` because they are interpolated raw into `DATABASE_URL` URIs (`start_services.py:95-138`).
+- `LITELLM_MASTER_KEY` must start with `sk-` (never pass it to client apps; issue Virtual Keys instead). `LITELLM_SALT_KEY` (`>= 32` chars) encrypts provider credentials stored in `litellm."LiteLLM_ProxyModelTable"` and `litellm."LiteLLM_CredentialsTable"`; losing or rotating it makes stored keys unreadable.
+- Secrets (`POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`, `LITELLM_SALT_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_DB_PASSWORD`) must not be rotated after first boot (`AGENTS.md`).
 
 ## 3. Shared Redis / Valkey (Unauthenticated)
-- `redis` (`docker.io/valkey/valkey:8-alpine`, `docker-compose.yml:352-376`) serves both Langfuse v3 (`REDIS_AUTH` empty by default, line `242`) and SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`). Enabling `--requirepass` requires updating both. `manage_services.py` explicitly excludes `redis` (along with `caddy` and `db`) from optional group stop/start control.
+- `redis` (`docker.io/valkey/valkey:8-alpine`) serves Langfuse v3, SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`), and LiteLLM exact cache (`db: 1`, `litellm/config.yaml:24-28`) with empty `REDIS_AUTH` by default. Enabling `--requirepass` requires updating `REDIS_AUTH` and `searxng/settings-base.yml` together. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `litellm`, and `litellm-db-init` (`manage_services.py:115-117`).
 
 ## 4. Internal Docker DNS
 - Services communicate inside the `localai` network using Compose service names (`http://ollama:11434`, `http://kong:8000`, `http://n8n:5678`, `http://qdrant:6333`, `http://langfuse-web:3000`, `db:5432`), never `localhost`.
