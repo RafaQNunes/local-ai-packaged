@@ -35,4 +35,4 @@ litellm_settings:
   # and LITELLM_LANGFUSE_SECRET_KEY in .env (or configure via LiteLLM UI -> Logging & Alerts).
   # Note: When the optional 'langfuse' group is stopped via manage_services.py, OTEL export
   # attempts will log background connection warnings without blocking LLM responses.
-  # callbacks: ["langfuse_otel"]
+  callbacks: ["langfuse_otel"]
