@@ -44,7 +44,7 @@ x-ollama: &service-ollama
     - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-3}
     - OLLAMA_SCHED_SPREAD=${OLLAMA_SCHED_SPREAD:-1}
     - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
-    - CUDA_VISIBLE_DEVICES
+    - CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
   volumes:
     - ollama_storage:/root/.ollama
 
@@ -56,7 +56,7 @@ x-init-ollama: &init-ollama
   entrypoint: /bin/sh
   command:
     - "-c"
-    - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull gemma4:e2b && OLLAMA_HOST=ollama:11434 ollama pull bge-m3"
+    - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull ${DEFAULT_CHAT_MODEL:-gemma4:e2b} && OLLAMA_HOST=ollama:11434 ollama pull ${DEFAULT_EMBEDDING_MODEL:-bge-m3}"
 
 x-langfuse-env: &langfuse-common-env
   DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
@@ -64,7 +64,7 @@ x-langfuse-env: &langfuse-common-env
   ENCRYPTION_KEY: ${ENCRYPTION_KEY}
   TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-true}
   LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-true}
-  LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-ollama}
+  LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-host.docker.internal,ollama}
   CLICKHOUSE_MIGRATION_URL: ${CLICKHOUSE_MIGRATION_URL:-clickhouse://clickhouse:9000}
   CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
   CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
@@ -143,6 +143,9 @@ services:
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
       - OPENAI_API_BASE_URL=${OPENAI_API_BASE_URL:-http://litellm:4000/v1}
       - OPENAI_API_KEY=${OPEN_WEBUI_LITELLM_KEY:-}
+      - DEFAULT_MODELS=${DEFAULT_CHAT_MODEL:-gemma4:e2b}
+      - EMBEDDING_ENGINE=ollama
+      - EMBEDDING_MODEL=${DEFAULT_EMBEDDING_MODEL:-bge-m3}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -186,6 +189,7 @@ services:
     environment:
       - DATABASE_URL=postgresql://litellm_app:${LITELLM_DB_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}?schema=litellm
       - STORE_MODEL_IN_DB=True
+      - LITELLM_DEFAULT_EMBEDDING_MODEL=ollama/${DEFAULT_EMBEDDING_MODEL:-bge-m3}
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
       - LITELLM_SALT_KEY=${LITELLM_SALT_KEY}
       - UI_USERNAME=${LITELLM_UI_USERNAME:-admin}

@@ -26,7 +26,7 @@ The output must remain inside the repository so it can be reused by the develope
 
 ---
 
-# Commands
+## Commands
 
 The skill supports five modes. Accept them as commands, as natural language, or as a mix of both — `codebase-map update`, `/codebase-map update`, and "update the codebase map" all mean the same thing.
 
@@ -51,7 +51,7 @@ Always state which mode is running in the first line of the response.
 
 ---
 
-## INIT
+### INIT
 
 Run the full workflow: Step 0, Step 0.5, then documents 1 through 9 and the INDEX.
 
@@ -59,7 +59,7 @@ If `docs/codebase-map/` already exists, say that INIT will overwrite it and conf
 
 ---
 
-## UPDATE
+### UPDATE
 
 Do not regenerate everything.
 
@@ -77,7 +77,7 @@ If the map is so far out of date that patching produces something incoherent, sa
 
 ---
 
-## EXPLAIN
+### EXPLAIN
 
 For a focused request such as `codebase-map explain payments`.
 
@@ -104,7 +104,7 @@ If no code matching the topic can be found, say so and list the closest candidat
 
 ---
 
-## TRACE
+### TRACE
 
 For a single flow such as `codebase-map trace checkout`.
 
@@ -132,9 +132,9 @@ This mode is cheap on purpose. Use it in CI or before trusting a map you did not
 
 ---
 
-# Core principles
+## Core principles
 
-## 1. Inspect before explaining
+### 1. Inspect before explaining
 
 Do not begin by guessing the architecture from filenames.
 
@@ -162,21 +162,21 @@ Follow, where applicable:
 
 ---
 
-## 2. Evidence over assumptions
+### 2. Evidence over assumptions
 
 Every important architectural statement should be based on repository evidence.
 
 Use these confidence labels when useful:
 
-### CONFIRMED
+#### CONFIRMED
 
 Directly supported by the implementation.
 
-### INFERRED
+#### INFERRED
 
 Strongly suggested by the implementation but not explicitly established.
 
-### UNKNOWN
+#### UNKNOWN
 
 The repository does not provide enough evidence to determine the answer.
 
@@ -184,7 +184,7 @@ Never present an inference as a confirmed fact.
 
 Never invent missing architecture.
 
-### File and line references
+#### File and line references
 
 Cite locations as `path/to/file.ext:start-end`. A line reference may only be written for a file that was read in this session, from the line numbers actually seen. Never recall, estimate, or extrapolate a line number. If a file was not read in full, cite the file without line numbers rather than guess.
 
@@ -192,7 +192,7 @@ Before finishing, spot-check at least one reference per flow document against th
 
 ---
 
-## 3. Implementation is the source of truth
+### 3. Implementation is the source of truth
 
 Prefer:
 
@@ -208,7 +208,7 @@ If documentation conflicts with the implementation, mention the conflict.
 
 ---
 
-## 4. Do not modify application code
+### 4. Do not modify application code
 
 This skill is an analysis and documentation workflow.
 
@@ -232,7 +232,7 @@ If that directory does not exist, create it.
 
 ---
 
-## 5. Depth over summary
+### 5. Depth over summary
 
 The map is a reference a developer will navigate, not a summary they will skim. Every document should contain something the reader could not have learned from the file tree and function names alone.
 
@@ -242,7 +242,7 @@ If context pressure forces a choice between covering more of the repository shal
 
 ---
 
-# Output structure
+## Output structure
 
 Create the following structure:
 
@@ -269,9 +269,9 @@ For a small repository, simplify the structure when appropriate while preserving
 
 ---
 
-# Workflow
+## Workflow
 
-## Step 0 — Repository reconnaissance
+### Step 0 — Repository reconnaissance
 
 Before creating the final documents, inspect the repository.
 
@@ -316,7 +316,7 @@ For large repositories, analyze domains/modules first and then build the system-
 
 ---
 
-## Step 0.5 — Identify the repository archetype
+### Step 0.5 — Identify the repository archetype
 
 Before tracing anything, determine what kind of system this is.
 
@@ -344,7 +344,7 @@ If the archetype cannot be determined confidently, label it UNKNOWN, explain wha
 
 ---
 
-# 1. TL;DR
+## 1. TL;DR
 
 Create:
 
@@ -375,7 +375,7 @@ Keep this document concise.
 
 ---
 
-# 2. System architecture
+## 2. System architecture
 
 Create:
 
@@ -456,7 +456,7 @@ The Markdown document should explain the important relationships discovered in t
 
 ---
 
-# 4. Data flows
+## 4. Data flows
 
 Create 3–5 representative real user flows.
 
@@ -529,7 +529,7 @@ Label edges with the mechanism where it matters: stream, callback, HTTP method, 
 
 ---
 
-# 5. The Spine
+## 5. The Spine
 
 Create:
 
@@ -553,7 +553,7 @@ Think of this as:
 
 ---
 
-# 6. Recommended reading order
+## 6. Recommended reading order
 
 Create:
 
@@ -590,7 +590,7 @@ The goal is to minimize random file browsing.
 
 ---
 
-# 7. Potentially AI-assisted code
+## 7. Potentially AI-assisted code
 
 Create:
 
@@ -625,7 +625,7 @@ Clearly distinguish evidence from speculation.
 
 ---
 
-# 8. Key concepts
+## 8. Key concepts
 
 Create:
 
@@ -651,7 +651,7 @@ Include things such as:
 
 End with:
 
-## Follow one real request
+### Follow one real request
 
 Choose one representative request and summarize its journey through the system.
 
@@ -674,7 +674,7 @@ Use actual repository paths.
 
 ---
 
-# 9. Open questions
+## 9. Open questions
 
 Create:
 
@@ -698,17 +698,17 @@ Examples:
 
 Separate:
 
-### Confirmed unknowns
+#### Confirmed unknowns
 
 The repository clearly does not provide the answer.
 
-### Questions for the developer
+#### Questions for the developer
 
 Questions that require domain/business knowledge rather than more code inspection.
 
 Do not turn guesses into answers.
 
-## What was not explored
+### What was not explored
 
 State the boundaries of this map explicitly. A map that silently looks complete is worse than one that admits its edges.
 
@@ -726,7 +726,7 @@ If coverage is high, say so plainly and note what remains.
 
 ---
 
-# 10. INDEX
+## 10. INDEX
 
 Create:
 
@@ -780,7 +780,7 @@ Update the INDEX whenever other files are created or renamed.
 
 ---
 
-# Diagram rules
+## Diagram rules
 
 Use Mermaid.
 
@@ -825,7 +825,7 @@ class ProgressionService,GridCell unwired;
 
 ---
 
-# Large repository rules
+## Large repository rules
 
 For large repositories:
 
@@ -849,7 +849,7 @@ Do not spend equal effort on trivial files and core architecture.
 
 ---
 
-# Incremental updates
+## Incremental updates
 
 See the UPDATE and EXPLAIN modes in the Commands section.
 
@@ -857,7 +857,7 @@ The principle: never regenerate what has not changed, and never preserve what th
 
 ---
 
-# Quality checks
+## Quality checks
 
 Before finishing, verify:
 
@@ -879,7 +879,7 @@ Before finishing, verify:
 
 ---
 
-# Final response
+## Final response
 
 The chat response should be short.
 
@@ -898,7 +898,7 @@ The persistent files are the primary output.
 
 ---
 
-# Behavior summary
+## Behavior summary
 
 When this skill is invoked:
 

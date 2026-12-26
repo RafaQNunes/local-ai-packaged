@@ -1,17 +1,17 @@
-model_list:
-  # Dynamic wildcard routing for all local Ollama chat/tool models
-  - model_name: "ollama_chat/*"
-    litellm_params:
-      model: "ollama_chat/*"
-      api_base: "http://ollama:11434"
-      check_provider_endpoint: true
+# model_list:
+#   # Dynamic wildcard routing for all local Ollama chat/tool models
+#   - model_name: "ollama_chat/*"
+#     litellm_params:
+#       model: "ollama_chat/*"
+#       api_base: "http://ollama:11434"
+#       check_provider_endpoint: true
 
-  # Dynamic wildcard routing for local Ollama embeddings and legacy /api/generate models
-  - model_name: "ollama/*"
-    litellm_params:
-      model: "ollama/*"
-      api_base: "http://ollama:11434"
-      check_provider_endpoint: true
+#   # Dynamic wildcard routing for local Ollama embeddings and legacy /api/generate models
+#   - model_name: "ollama/*"
+#     litellm_params:
+#       model: "ollama/*"
+#       api_base: "http://ollama:11434"
+#       check_provider_endpoint: true
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
