@@ -122,24 +122,21 @@ and run the latest local LLMs
 privately interact with your local models and N8N agents
 
 ✅ [**LiteLLM Proxy**](https://docs.litellm.ai/) - OpenAI-compatible AI gateway
-with virtual keys, budgets, Redis exact caching, and encrypted provider credentials
-stored in Supabase Postgres (schema `litellm`)
+with virtual keys, budgets, Redis exact caching, and encrypted provider credentials.
 
 ✅ [**Langflow**](https://www.langflow.org/) - Visual low-code AI agent
 and RAG builder that pairs very well with n8n
 
 ✅ [**Qdrant**](https://qdrant.tech/) - Open source, high performance vector
-store with an comprehensive API. Even though you can use Supabase for RAG, this was
-kept unlike Postgres since it's faster than Supabase so sometimes is the better option.
+store with an comprehensive API. Even though you can use Supabase for RAG, this was kept unlike Postgres since it's faster than Supabase so sometimes is the better option.
 
 ✅ [**Neo4j**](https://neo4j.com/) - Knowledge graph engine that powers tools like GraphRAG, LightRAG, and Graphiti 
 
-✅ [**SearXNG**](https://searxng.org/) - Open source, free internet metasearch engine which aggregates 
-results from up to 229 search services. Users are neither tracked nor profiled, hence the fit with the local AI package.
+✅ [**SearXNG**](https://searxng.org/) - Open source, free internet metasearch engine which aggregates results from up to 229 search services. Users are neither tracked nor profiled, hence the fit with the local AI package.
 
 ✅ [**Caddy**](https://caddyserver.com/) - Managed HTTPS/TLS for custom domains
 
-✅ [**Langfuse v4**](https://langfuse.com/) - Open source LLM engineering platform for agent observability, evaluations, and prompt management (with Low-RAM ClickHouse tuning)
+✅ [**Langfuse v4**](https://langfuse.com/) - Open source LLM engineering platform for agent observability, evaluations, and prompt management.
 
 ## Prerequisites
 
