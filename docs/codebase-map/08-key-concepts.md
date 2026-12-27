@@ -44,12 +44,15 @@ python manage_services.py stop|start <neo4j|langflow|qdrant|langfuse|all> # Togg
 python manage_services.py sync --apply-desired                            # Reconcile to saved JSON
 ```
 
-## Doc-vs-code conflicts observed (CONFIRMED)
+## Resolved from previous audit (2026-12-27)
 
-1. `.env.example:18` states Dashboard is served at `http://localhost` (port 80), contradicting `.env.example:142` and `docker-compose.override.private.yml:4` (`127.0.0.1:8090`).
-2. `.env.example:102-103` & `117-118` swap the example key prefixes in comments (`LANGFUSE_SECRET_KEY="pk-lf-..."`, `LANGFUSE_PUBLIC_KEY="sk-lf-..."`; Langfuse uses `pk-lf-` for public and `sk-lf-` for secret) and line `114` misspells `Bifropst`.
-3. `manage_services.py:13` docstring and `dashboard/index.html:79` say shared `redis` stays running for "SearXNG and n8n", but `x-n8n` (`docker-compose.yml:19-33`) has no Redis configuration (only Langfuse and SearXNG use `redis`).
-4. `docker-compose.yml:68` sets `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-host.docker.internal,ollama` (does not include `bifrost` unless overridden in `.env`).
+1. `.env.example` dashboard URL (`:8090`), `pk-lf-`/`sk-lf-` prefix comments, `Bifrost` spelling, and empty `BIFROST_LANGFUSE_AUTH=` default are fixed.
+2. `manage_services.py` and `dashboard/index.html` no longer state that `n8n` uses shared `redis`.
+3. `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST` now defaults to `host.docker.internal,ollama,bifrost`.
+4. `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` now reset `api-gw` (Envoy) and `supavisor` (no stale `analytics`/`kong`).
+5. `docker-compose.override.private.yml` now binds `caddy`, `api-gw`, and `supavisor` strictly to `127.0.0.1` via `!override`.
+6. `searxng` runs Granian with `valkey.url`, `GRANIAN_WORKERS`/`GRANIAN_BLOCKING_THREADS`, permanent `cap_drop: [ALL]`, and a healthcheck; obsolete `uwsgi.ini` Compose mutator removed.
+7. `n8n` uses `N8N_WEBHOOK_URL` and waits for `db` healthy; `open-webui` waits for `bifrost` healthy; `ollama` leaves `CUDA_VISIBLE_DEVICES` unset by default.
 
 ## Follow one real request
 

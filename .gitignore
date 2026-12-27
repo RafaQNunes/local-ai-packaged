@@ -1,19 +1,34 @@
+# Environment variables for MyHub
 .env
+.env.test
+
+# Cache and temporary files
 __pycache__/
 *.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Personal configuration and usage files
 volumes/
 shared/
 neo4j/
 shared-backup/
-.env.test
-searxng/settings.yml
-searxng/uwsgi*
-n8n/backup/*.json
-supabase/
+dashboard/state/*.json
+archive/
+## Docker data and virtual disk files
 docker-data/
 *.vhdx
-archive/
-dashboard/state/*.json
+
+# SearXNG configuration files
+searxng/settings.yml
+searxng/uwsgi*
+
+# Bifrost files
 bifrost/datasheet.json
 bifrost/model-parameters.json
 
+# Supabase repository files
+supabase/
+
+# Others
+n8n/backup/*.json

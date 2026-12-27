@@ -2,8 +2,8 @@
 
 Evidence-based, token-economical map of **MyHub (`localai`)**: a Docker Compose self-hosted AI stack with Python CLI orchestrators, a private control API, and a static dashboard.
 
-- **Last updated**: `2026-12-26`
-- **Commit**: `dddd461` (+ working-tree Bifrost migration)
+- **Last updated**: `2026-12-27`
+- **Commit**: `549ae8b` (+ config audit fixes)
 - **Archetypes**: Infrastructure as Code (Docker Compose) · CLI tools (`start_services.py`, `manage_services.py`) · Private HTTP API (`stack-control`) · Static Frontend (`dashboard/`)
 
 ## Start here
@@ -20,7 +20,7 @@ Evidence-based, token-economical map of **MyHub (`localai`)**: a Docker Compose 
 
 ## Data Flows
 
-- [Flow 1 — Stack Bootstrap](./04-data-flows/stack-bootstrap.md) — `start_services.py` preflight, Supabase sparse-clone, SearXNG setup, two-stage Compose start.
+- [Flow 1 — Stack Bootstrap](./04-data-flows/stack-bootstrap.md) — `start_services.py` preflight, Supabase sparse-clone & scoped `.env`, SearXNG setup, single-pass Compose start.
 - [Flow 2 — Bifrost AI Gateway & OTel](./04-data-flows/bifrost-gateway.md) — `bifrost/config.json`, SQLite stores, Ollama routing, optional Langfuse v4 OTel.
 - [Flow 3 — Optional Services Control](./04-data-flows/optional-services-control.md) — `manage_services.py` CLI & `stack-control` API via `docker-socket-proxy`.
 - [Flow 4 — Dashboard Loading & Probes](./04-data-flows/dashboard-loading.md) — `dashboard/` static boot, `/config.json`, mode detection, `no-cors` probes.

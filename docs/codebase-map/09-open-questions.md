@@ -2,17 +2,17 @@
 
 ## Confirmed unknowns
 
-- **Bifrost runtime image version & schema**: `docker-compose.yml:158` uses mutable tag `maximhq/bifrost:latest`, so exact binary version, SQLite schema inside `bifrost_data/config.db` & `logs.db`, and whether `BIFROST_ENCRYPTION_KEY` / `BIFROST_SETUP_TOKEN` are enforced on boot depend on the pulled image.
-- **Bifrost custom pricing/model files**: `docker-compose.yml:177` mounts `./bifrost:/app/bifrost:ro` alongside gitignored `bifrost/datasheet.json` and `bifrost/model-parameters.json`, but `bifrost/config.json` does not reference `/app/bifrost/datasheet.json` or `/app/bifrost/model-parameters.json`. Whether Bifrost loads them via CLI/UI or ignores them is not verifiable from repository code alone.
+- **Bifrost runtime image version & schema**: `docker-compose.yml` uses mutable tag `maximhq/bifrost:latest` (observed live as `v2.9.2` on `2026-12-27`), so exact binary version and SQLite schema inside `bifrost_data/config.db` & `logs.db` depend on the pulled image.
+- **Bifrost custom pricing/model files**: `docker-compose.yml` mounts `./bifrost:/app/bifrost:ro` alongside gitignored `bifrost/datasheet.json` (20 KB) and `bifrost/model-parameters.json` (41 KB), whereas Bifrost maintains its own auto-synced `/app/data/datasheet.json` (6.5 MB) and `17546` model parameter records. Whether the `/app/bifrost/*.json` files are loaded or kept solely for reference is not wired in `bifrost/config.json`.
 - **Upstream Supabase services**: `./supabase/` is gitignored and cloned at runtime from `supabase/supabase` `master`; exact image tags and internal services vary with when `--update-supabase` was last run.
 
 ## Questions for the developer
 
-1. Should `maximhq/bifrost:latest` be pinned to a release tag/digest (similar to the previous gateway policy), or stay floating on `:latest`?
-2. Are `bifrost/datasheet.json` and `bifrost/model-parameters.json` meant to be wired in `bifrost/config.json` (or Bifrost UI custom model catalog), or are they local reference exports?
-3. Should `open-webui` remain wired directly to `OLLAMA_BASE_URL` (`http://ollama:11434`), or also default to `bifrost:4000/v1`?
-4. Should `bifrost` be added to `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST` in `docker-compose.yml` for Langfuse Playground / LLM-as-a-Judge calls?
-5. Should `tests/test_manage_services.py` be updated to assert `"bifrost"` in `test_redis_and_core_services_are_excluded` and add config tests for `bifrost/config.json` and `langfuse/clickhouse/*.xml`?
+1. Should `maximhq/bifrost:latest` (and other `:latest`/`:main` images) be pinned to release tags/digests?
+2. Are `bifrost/datasheet.json` and `bifrost/model-parameters.json` meant to be wired in `bifrost/config.json` or kept only as local reference exports?
+3. Should `open-webui` remain wired directly to `OLLAMA_BASE_URL` (`http://ollama:11434`), or also default to `bifrost:4000/v1`? (Note: live `open-webui` already connects to `bifrost:4000` via its DB config and now waits on `bifrost` healthy.)
+4. Should `n8n` migrate to external task runner mode (`N8N_RUNNERS_MODE=external`) to clear the n8n 3.7.6 deprecation warning?
+5. *(Resolved 2026-12-27)* `bifrost` is now included in `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST`, `tests/test_manage_services.py` asserts `"bifrost"` exclusion, and `tests/test_stack_config.py` covers `bifrost/config.json`, `langfuse/clickhouse/*.xml`, Compose modes, and `.env.example`.
 
 ## What was not explored
 

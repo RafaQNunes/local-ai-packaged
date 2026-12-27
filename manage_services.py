@@ -10,7 +10,7 @@ modifying ``docker-compose.yml`` or ``.env``:
 - ``langfuse``: stage 1 (``langfuse-postgres``, ``langfuse-clickhouse``,
   ``langfuse-minio``) followed by stage 2 (``langfuse-web``,
   ``langfuse-worker``). The shared ``redis`` container is explicitly excluded
-  so ``searxng`` and ``n8n`` remain unaffected.
+  so ``searxng`` remains unaffected.
 
 It supports two execution modes:
 

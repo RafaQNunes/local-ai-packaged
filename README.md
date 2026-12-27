@@ -24,9 +24,13 @@ Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packa
 | **Langfuse v4** *(optional)* | LLM tracing, prompt mgmt, ClickHouse + MinIO | `http://localhost:3000` | `http://langfuse-web:3000` |
 | **MinIO** *(optional)* | S3 storage console for Langfuse | `http://localhost:9011` | `http://minio:9000` |
 
-## Prerequisites & Installation
+## Prerequisites
 
-Requires **Python 3**, **Git**, and **Docker / Docker Desktop** (WSL 2 on Windows; keep "Expose daemon on tcp://localhost:2375 without TLS" disabled).
+- **Python 3**
+- **Git**
+- **Docker / Docker Desktop** (WSL 2 on Windows; keep "Expose daemon on tcp://localhost:2375 without TLS" disabled).
+
+## Installation
 
 1. Copy `.env.example` to `.env` and replace all example secrets (generate 64-hex keys with `python -c "import secrets; print(secrets.token_hex(32))"`):
    - **n8n**: `N8N_ENCRYPTION_KEY`, `N8N_USER_MANAGEMENT_JWT_SECRET`
@@ -44,7 +48,7 @@ Requires **Python 3**, **Git**, and **Docker / Docker Desktop** (WSL 2 on Window
    python start_services.py --profile gpu-nvidia
    ```
    - **Apple Silicon (Mac)**: use `--profile cpu` or run native Ollama on macOS with `--profile none` and set `OLLAMA_BASE_URL=http://host.docker.internal:11434` in `.env` (and in n8n Ollama credentials).
-   - **Environments**: `--environment private` (default, loopback `127.0.0.1` ports + Dashboard control panel) or `--environment public` (exposes only Caddy `:80/:443`).
+   - **Environments**: `--environment private` (default, strict loopback `127.0.0.1` ports including Caddy/Supabase + Dashboard control panel) or `--environment public` (exposes only Caddy `:80/:443`).
 
 ## Core Features
 
@@ -94,7 +98,7 @@ Langfuse v4 (`langfuse:4`, `langfuse-worker:4`, `clickhouse:26.8-alpine`, `postg
 
 ## First-Run App Setup
 
-- **n8n** (`http://localhost:5678`): Create local owner account; configure credentials using internal DNS (`http://ollama:11434`, `http://bifrost:4000/v1`, Postgres host `db:5432`, `http://qdrant:6333`). Local files are mounted at `/data/shared` (`NODES_EXCLUDE=[]` keeps `LocalFileTrigger` and `ExecuteCommand` enabled in n8n v2+). Optional archived starter workflows (if present locally in gitignored `archive/n8n/backup/workflows/`) can be imported via **Import from File**.
+- **n8n** (`http://localhost:5678`): Create local owner account; configure credentials using internal DNS (`http://ollama:11434`, `http://bifrost:4000/v1`, Postgres host `db:5432`, `http://qdrant:6333`). Local files are mounted at `/data/shared` (`NODES_EXCLUDE=[]` keeps `LocalFileTrigger` and `ExecuteCommand` enabled in n8n v2+). Webhook URL uses `N8N_WEBHOOK_URL`. Optional archived starter workflows (if present locally in gitignored `archive/n8n/backup/workflows/`) can be imported via **Import from File**.
 - **Open WebUI** (`http://localhost:8080`): Create local admin account; default chat (`gemma4:e2b`) and embedding (`bge-m3`) models load once `ollama-pull-llama-*` finishes.
 - **Bifrost** (`http://localhost:4000`): Verify local Ollama provider, add cloud provider keys, and create virtual keys for client apps.
 - **Langfuse** (`http://localhost:3000`): Create a project and copy API keys if enabling tracing for Bifrost or Langflow.
@@ -112,7 +116,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 - **Supabase unavailable / DB URI errors**: Ensure `POSTGRES_PASSWORD` contains no `@`, `%`, `:`, or `/`.
 - **Supabase analytics fails after password change**: Delete `supabase/docker/volumes/db/data` and restart.
 - **Missing files in `supabase/`**: Delete `./supabase/` and re-run `start_services.py` to re-clone cleanly.
-- **SearXNG restart loop on Linux**: Run `chmod 755 searxng` so it can write `uwsgi.ini`.
+- **SearXNG restart loop on Linux**: Run `chmod 755 searxng` so it can write `settings.yml`. Modern `searxng` runs Granian (`SEARXNG_GRANIAN_WORKERS` / `SEARXNG_GRANIAN_BLOCKING_THREADS`) with `valkey.url` and `cap_drop: [ALL]`.
 - **Windows / Linux GPU**: Enable WSL 2 backend in Docker Desktop (see [docs/.wslconfig.example](docs/.wslconfig.example)) or install NVIDIA Container Toolkit; never set `CUDA_VISIBLE_DEVICES=""`.
 
 ## License

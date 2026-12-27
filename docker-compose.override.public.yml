@@ -1,8 +1,5 @@
 services:
-  analytics:
-    ports: !reset null
-
-  kong:
+  api-gw:
     ports: !reset null
 
   supavisor:

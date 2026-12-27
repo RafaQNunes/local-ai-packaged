@@ -28,7 +28,7 @@ x-n8n: &service-n8n
     - N8N_PERSONALIZATION_ENABLED=false
     - N8N_ENCRYPTION_KEY
     - N8N_USER_MANAGEMENT_JWT_SECRET
-    - WEBHOOK_URL=${N8N_HOSTNAME:+https://}${N8N_HOSTNAME:-http://localhost:5678}
+    - N8N_WEBHOOK_URL=${N8N_HOSTNAME:+https://}${N8N_HOSTNAME:-http://localhost:5678}
     # Enabled to allow LocalFileTrigger and ExecuteCommand nodes in n8n v2+ (required for /data/shared RAG workflows)
     - NODES_EXCLUDE=[]
 
@@ -45,7 +45,7 @@ x-ollama: &service-ollama
     - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-3}
     - OLLAMA_SCHED_SPREAD=${OLLAMA_SCHED_SPREAD:-1}
     - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
-    - CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+    - CUDA_VISIBLE_DEVICES
   volumes:
     - ollama_storage:/root/.ollama
 
@@ -65,7 +65,7 @@ x-langfuse-env: &langfuse-common-env
   ENCRYPTION_KEY: ${ENCRYPTION_KEY}
   TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-true}
   LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-true}
-  LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-host.docker.internal,ollama}
+  LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-host.docker.internal,ollama,bifrost}
   CLICKHOUSE_MIGRATION_URL: ${CLICKHOUSE_MIGRATION_URL:-clickhouse://clickhouse:9000}
   CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
   CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
@@ -138,6 +138,9 @@ services:
     image: ghcr.io/open-webui/open-webui:main
     restart: unless-stopped
     container_name: open-webui
+    depends_on:
+      bifrost:
+        condition: service_healthy
     expose:
       - 8080/tcp
     environment:
@@ -200,6 +203,9 @@ services:
     <<: *service-n8n
     container_name: n8n
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     expose:
       - 5678/tcp
     volumes:
@@ -455,14 +461,26 @@ services:
       - ./searxng:/etc/searxng:rw
     environment:
       - SEARXNG_BASE_URL=${SEARXNG_HOSTNAME:+https://}${SEARXNG_HOSTNAME:-http://localhost:8081}/
-      - UWSGI_WORKERS=${SEARXNG_UWSGI_WORKERS:-4}
-      - UWSGI_THREADS=${SEARXNG_UWSGI_THREADS:-4}
-    # cap_drop: # Temporarily commented out for SearXNG first run
-    #   - ALL
+      - GRANIAN_WORKERS=${SEARXNG_GRANIAN_WORKERS:-1}
+      - GRANIAN_BLOCKING_THREADS=${SEARXNG_GRANIAN_BLOCKING_THREADS:-4}
+    cap_drop:
+      - ALL
     cap_add:
       - CHOWN
       - SETGID
       - SETUID
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/usr/local/searxng/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     logging:
       driver: "json-file"
       options:

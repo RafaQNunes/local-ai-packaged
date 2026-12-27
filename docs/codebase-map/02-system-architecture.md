@@ -102,7 +102,7 @@ flowchart TB
 
 | Dimension | `--environment private` (`docker-compose.override.private.yml`) | `--environment public` (`docker-compose.override.public.yml` + `.public.supabase.yml`) |
 | :--- | :--- | :--- |
-| **Exposed host ports** | Loopback `127.0.0.1` for all services + `DASHBOARD_PORT` (`8090`), plus Supabase defaults (`0.0.0.0:8000,8443,5432,6543`) | Caddy `:80` and `:443` only; `analytics`, `kong`, `supavisor` ports reset via `!reset null` |
+| **Exposed host ports** | Loopback `127.0.0.1` for all services including Caddy (`80`/`443`/`8090`), `api-gw` (`8000`), and `supavisor` (`5432`/`6543`) via `!override` | Caddy `:80` and `:443` only; `api-gw` and `supavisor` ports reset via `!reset null` |
 | **Control plane** | `docker-socket-proxy` (`control-internal`) + `stack-control` (`RECONCILE_ON_START=true`) + `private-control.caddy` | Not deployed (`caddy-addon/dashboard-api/control.conf` remains empty placeholder) |
 | **Restart policies** | `neo4j`, `langfuse-web/worker`, `clickhouse`, `minio` overridden to `unless-stopped` so stopped optional groups stay stopped | Base `docker-compose.yml` (`restart: always` on Neo4j & Langfuse stack) |
 
@@ -119,6 +119,7 @@ flowchart TB
 | `postgres` (Langfuse) | `0.50` | `512M` | `pg_isready -U postgres` (`3s` / `10` retries) |
 | `minio` | `0.50` | `256M` | `mc ready local` (`1s` / `5` retries) |
 | `redis` | — | — | `redis-cli ping` (`3s` / `10` retries) |
+| `searxng` | — | — | Python `http://127.0.0.1:8080/healthz` (`30s` / `3` retries / `15s` start) |
 | `stack-control` / `docker-socket-proxy` | `0.25` ea | `128M` / `64M` | — |
 
 Total Langfuse v4 stack RAM ceiling: `1G + 1G + 1536M + 512M + 256M = 4.25 GiB`.

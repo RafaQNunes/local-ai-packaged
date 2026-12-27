@@ -1,49 +1,120 @@
 #!/usr/bin/env python3
 """
-start_services.py
+Bootstrap and lifecycle helper for the unified MyHub (``localai``) stack.
 
-This script starts the Supabase stack first, waits for it to initialize, and then starts
-the local AI stack. Both stacks use the same Docker Compose project name ("localai")
-so they appear together in Docker Desktop.
-
+Validates root ``.env`` settings, ensures the sparse-checked-out Supabase
+directory exists, writes a scoped ``supabase/docker/.env``, initializes
+``searxng/settings.yml``, starts all services in a single dependency-ordered
+Docker Compose pass, and refreshes the optional-services dashboard snapshot.
 """
 
+from __future__ import annotations
+
 import argparse
-import os
+import base64
+import binascii
 import platform
 import re
 import secrets
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
+OPTIONAL_SUPABASE_ONLY_KEYS: frozenset[str] = frozenset(
+    {
+        "CERTBOT_EMAIL",
+        "COMPOSE_FILE",
+        "MINIO_ROOT_USER",
+        "PROXY_DOMAIN",
+    }
+)
 
-def run_command(cmd, cwd=None, check=True):
-    """
-    Run a shell command and print it.
+EXAMPLE_SECRET_DEFAULTS: dict[str, frozenset[str]] = {
+    "N8N_ENCRYPTION_KEY": frozenset({"super-secret-key"}),
+    "N8N_USER_MANAGEMENT_JWT_SECRET": frozenset({"even-more-secret"}),
+    "POSTGRES_PASSWORD": frozenset({"your-super-secret-and-long-postgres-password"}),
+    "JWT_SECRET": frozenset({"your-super-secret-jwt-token-with-at-least-32-characters-long"}),
+    "DASHBOARD_PASSWORD": frozenset({"this_password_is_insecure_and_should_be_updated"}),
+    "POOLER_TENANT_ID": frozenset({"your-tenant-id"}),
+    "PG_META_CRYPTO_KEY": frozenset({"your-encryption-key-32-chars-min"}),
+    "REALTIME_DB_ENC_KEY": frozenset({"supabaserealtime"}),
+    "SECRET_KEY_BASE": frozenset(
+        {"UpNVntn3cDxHJpq99YMc1T1AQgQpc8kfYTuRgBiYa15BLrx8etQoXz3gZv1/u2oq"}
+    ),
+    "VAULT_ENC_KEY": frozenset({"your-32-character-encryption-key"}),
+    "NEO4J_AUTH": frozenset({"neo4j/password"}),
+    "CLICKHOUSE_PASSWORD": frozenset({"super-secret-key-1"}),
+    "MINIO_ROOT_PASSWORD": frozenset({"super-secret-key-2"}),
+    "LANGFUSE_SALT": frozenset({"super-secret-key-3"}),
+    "NEXTAUTH_SECRET": frozenset({"super-secret-key-4"}),
+}
 
+PUBLIC_HOSTNAME_KEYS: tuple[str, ...] = (
+    "DASHBOARD_HOSTNAME",
+    "N8N_HOSTNAME",
+    "WEBUI_HOSTNAME",
+    "LANGFLOW_HOSTNAME",
+    "SUPABASE_HOSTNAME",
+    "LANGFUSE_HOSTNAME",
+    "NEO4J_HOSTNAME",
+    "BIFROST_HOSTNAME",
+)
+
+COMPOSE_VAR_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+)(?::[-+?][^}]*)?\}")
+COMPOSE_BARE_ENV_PATTERN = re.compile(r"^\s*-\s+([A-Z][A-Z0-9_]+)\s*$", re.MULTILINE)
+HEX_64_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _emit(message: str) -> None:
+    """Write a single informational line to stdout."""
+    sys.stdout.write(f"{message}\n")
+
+
+def _emit_error(message: str) -> None:
+    """Write a single error line to stderr."""
+    sys.stderr.write(f"{message}\n")
+
+
+def run_command(
+    cmd: list[str],
+    cwd: Path | str | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[bytes]:
     """
-    print("Running:", " ".join(cmd))
+    Execute an external command and echo it to stdout.
+
+    Args:
+        cmd: Argument vector to execute.
+        cwd: Optional working directory.
+        check: Whether to raise ``CalledProcessError`` on non-zero exit.
+
+    Returns:
+        Completed process metadata from ``subprocess.run``.
+    """
+    _emit("Running: " + " ".join(cmd))
     return subprocess.run(cmd, cwd=cwd, check=check)
 
 
-def get_compose_cmd():
+def get_compose_cmd() -> list[str]:
     """
-    Detect whether `docker compose` (plugin) or standalone `docker-compose` is available.
+    Detect whether ``docker compose`` (plugin) or ``docker-compose`` is available.
 
+    Returns:
+        Command prefix list for invoking Docker Compose.
     """
     try:
-        res = subprocess.run(
+        result = subprocess.run(
             ["docker", "compose", "version"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
+            timeout=15,
         )
-        if res.returncode == 0:
+        if result.returncode == 0:
             return ["docker", "compose"]
-    except FileNotFoundError:
+    except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
 
     if shutil.which("docker-compose"):
@@ -52,103 +123,194 @@ def get_compose_cmd():
     return ["docker", "compose"]
 
 
-def parse_env_file(path=".env"):
+def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
     """
-    Parse KEY=VALUE pairs from an env file (stripping surrounding quotes).
+    Parse active ``KEY=VALUE`` pairs from an env file, stripping surrounding quotes.
 
+    Args:
+        path: Path to the env file to read.
+
+    Returns:
+        Mapping of active environment variable names to unquoted string values.
     """
-    values = {}
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            s = line.strip()
-            if not s or s.startswith("#") or "=" not in s:
+    env_path = Path(path)
+    values: dict[str, str] = {}
+    with env_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
                 continue
-            k, v = s.split("=", 1)
-            k = k.strip()
-            v = v.strip()
-            if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
-                v = v[1:-1]
-            values[k] = v
+            key, value = stripped.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and (
+                (value[0] == '"' and value[-1] == '"') or (value[0] == "'" and value[-1] == "'")
+            ):
+                value = value[1:-1]
+            values[key] = value
     return values
 
 
-def validate_env_file(environment="private"):
+def validate_bifrost_langfuse_auth(value: str) -> str | None:
     """
-    Ensure root .env exists and validate critical secret/config formats before starting containers.
+    Validate the structure of ``BIFROST_LANGFUSE_AUTH`` without exposing secrets.
 
+    Args:
+        value: Raw ``BIFROST_LANGFUSE_AUTH`` value from ``.env``.
+
+    Returns:
+        Warning message if invalid, or ``None`` when empty or structurally valid.
     """
-    if not os.path.exists(".env"):
-        print("Error: .env file not found in repository root.")
-        print("Copy .env.example to .env and configure your secrets before starting services.")
+    stripped = value.strip()
+    if not stripped:
+        return None
+    if "<some-key>" in stripped:
+        return (
+            "Warning: BIFROST_LANGFUSE_AUTH still uses the example placeholder; "
+            "clear it or set 'Basic <base64(pk-lf-...:sk-lf-...)>' before enabling Bifrost OTel."
+        )
+    if not stripped.startswith("Basic "):
+        return (
+            "Warning: BIFROST_LANGFUSE_AUTH should start with 'Basic ' followed by "
+            "base64('pk-lf-...:sk-lf-...')."
+        )
+    token = stripped[len("Basic ") :].strip()
+    try:
+        decoded = base64.b64decode(token, validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        return (
+            "Warning: BIFROST_LANGFUSE_AUTH is not valid base64 UTF-8; "
+            "expected base64('pk-lf-...:sk-lf-...')."
+        )
+    if ":" not in decoded:
+        return (
+            "Warning: BIFROST_LANGFUSE_AUTH decoded value is missing ':'; "
+            "expected 'pk-lf-...:sk-lf-...'."
+        )
+    public_key, secret_key = decoded.split(":", 1)
+    if not public_key.startswith("pk-lf-") or not secret_key.startswith("sk-lf-"):
+        return (
+            "Warning: BIFROST_LANGFUSE_AUTH does not decode to 'pk-lf-...:sk-lf-...'; "
+            "regenerate it from Langfuse Project Settings -> API Keys before enabling Bifrost OTel."
+        )
+    return None
+
+
+def validate_env_file(environment: str = "private", env_path: Path | str = ".env") -> None:
+    """
+    Validate that root ``.env`` exists and check critical secret/config invariants.
+
+    Hard errors exit with status 1 before touching containers. Non-breaking
+    issues (placeholder defaults, optional tracing key format, public-mode
+    hardening reminders) emit warnings without printing secret values.
+
+    Args:
+        environment: Target deployment environment (``private`` or ``public``).
+        env_path: Path to the root ``.env`` file.
+    """
+    root_env = Path(env_path)
+    if not root_env.exists():
+        _emit_error("Error: .env file not found in repository root.")
+        _emit_error(
+            "Copy .env.example to .env and configure your secrets before starting services."
+        )
         sys.exit(1)
-    print("Found root .env file.")
+    _emit("Found root .env file.")
 
-    env = parse_env_file(".env")
+    env = parse_env_file(root_env)
 
     encryption_key = env.get("ENCRYPTION_KEY", "")
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", encryption_key):
-        print(
+    if not HEX_64_PATTERN.fullmatch(encryption_key):
+        _emit_error(
             "Error: ENCRYPTION_KEY in .env must be a 64-character hex string (32 bytes).\n"
             'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
         )
         sys.exit(1)
 
     pg_password = env.get("POSTGRES_PASSWORD", "")
-    bad_chars = [c for c in "@%:/" if c in pg_password]
+    bad_chars = [char for char in "@%:/" if char in pg_password]
     if bad_chars:
-        print(
-            f"Error: POSTGRES_PASSWORD in .env contains unsupported URI characters ({', '.join(bad_chars)}). "
-            "Remove @, %, :, and / to avoid breaking DATABASE_URL parsing across Langfuse, Supavisor, and n8n."
+        _emit_error(
+            f"Error: POSTGRES_PASSWORD in .env contains unsupported URI characters "
+            f"({', '.join(bad_chars)}). Remove @, %, :, and / to avoid breaking DATABASE_URL "
+            "parsing across Langfuse, Supavisor, and n8n."
         )
         sys.exit(1)
 
+    if "CUDA_VISIBLE_DEVICES" in env and env["CUDA_VISIBLE_DEVICES"].strip() == "":
+        _emit_error(
+            'Error: CUDA_VISIBLE_DEVICES is set to an empty string ("") in .env, which hides all '
+            "GPUs from Ollama. Comment it out to use all GPUs or pass explicit device indices."
+        )
+        sys.exit(1)
+
+    default_keys = [
+        key for key, defaults in sorted(EXAMPLE_SECRET_DEFAULTS.items()) if env.get(key) in defaults
+    ]
+    if default_keys:
+        _emit(
+            "Warning: The following keys in .env still match .env.example default values: "
+            + ", ".join(default_keys)
+            + ". Replace them before first boot (do NOT rotate immutable secrets after initialization)."
+        )
+
+    bifrost_auth_warning = validate_bifrost_langfuse_auth(env.get("BIFROST_LANGFUSE_AUTH", ""))
+    if bifrost_auth_warning:
+        _emit(bifrost_auth_warning)
+
+    bifrost_key = env.get("BIFROST_ENCRYPTION_KEY", "").strip()
+    if bifrost_key and len(bifrost_key) < 32:
+        _emit(
+            "Warning: BIFROST_ENCRYPTION_KEY in .env is shorter than 32 characters; "
+            'generate a 64-hex key with: python -c "import secrets; print(secrets.token_hex(32))"'
+        )
+
+    langfuse_base_url = env.get("LANGFUSE_BASE_URL", "").strip()
+    if langfuse_base_url.startswith(("http://localhost", "http://127.0.0.1")):
+        _emit(
+            "Warning: LANGFUSE_BASE_URL in .env points to localhost; inside containers it must "
+            "use internal DNS (http://langfuse-web:3000) or remain unset."
+        )
+
     if environment == "public":
         if env.get("LANGFLOW_AUTO_LOGIN", "true").lower() != "false":
-            print(
+            _emit(
                 "Warning: LANGFLOW_AUTO_LOGIN is not set to 'false' in .env; "
                 "Langflow will be exposed without authentication in --environment public."
             )
         nextauth_url = env.get("NEXTAUTH_URL", "http://localhost:3000")
-        if nextauth_url.startswith("http://localhost"):
-            print(
-                "Warning: NEXTAUTH_URL in .env still points to localhost; "
-                "set it to your public Langfuse URL (e.g., https://langfuse.yourdomain.com) for --environment public."
+        if nextauth_url.startswith(("http://localhost", "http://127.0.0.1")):
+            _emit(
+                "Warning: NEXTAUTH_URL in .env still points to localhost; set it to your public "
+                "Langfuse URL (e.g., https://langfuse.yourdomain.com) for --environment public."
             )
-        hostnames_set = any(
-            env.get(k)
-            for k in (
-                "DASHBOARD_HOSTNAME",
-                "N8N_HOSTNAME",
-                "WEBUI_HOSTNAME",
-                "LANGFLOW_HOSTNAME",
-                "SUPABASE_HOSTNAME",
-                "LANGFUSE_HOSTNAME",
-                "NEO4J_HOSTNAME",
-                "BIFROST_HOSTNAME",
-            )
-        )
+        hostnames_set = any(env.get(key) for key in PUBLIC_HOSTNAME_KEYS)
         email = env.get("LETSENCRYPT_EMAIL", "internal")
         if hostnames_set and (email == "internal" or "@" not in email):
-            print(
+            _emit(
                 "Warning: LETSENCRYPT_EMAIL in .env is missing or set to 'internal'; "
                 "Let's Encrypt / ZeroSSL requires a valid email address for public domains."
             )
 
 
-def clone_supabase_repo(update_supabase=False):
+def clone_supabase_repo(update_supabase: bool = False) -> None:
     """
     Clone the Supabase repository using sparse checkout if not already present.
-    Only pulls upstream changes when --update-supabase is explicitly passed.
 
+    Only pulls upstream changes when ``--update-supabase`` is explicitly passed.
+
+    Args:
+        update_supabase: When ``True``, reset ``pooler.exs`` and run ``git pull``.
     """
-    compose_path = os.path.join("supabase", "docker", "docker-compose.yml")
+    supabase_dir = Path("supabase")
+    compose_path = supabase_dir / "docker" / "docker-compose.yml"
 
-    if not os.path.exists(compose_path):
-        if os.path.exists("supabase"):
-            print("Incomplete Supabase checkout detected; cleaning up before re-cloning...")
-            shutil.rmtree("supabase")
+    if not compose_path.exists():
+        if supabase_dir.exists():
+            _emit("Incomplete Supabase checkout detected; cleaning up before re-cloning...")
+            shutil.rmtree(supabase_dir)
 
-        print("Cloning the Supabase repository...")
+        _emit("Cloning the Supabase repository...")
         run_command(
             [
                 "git",
@@ -158,320 +320,287 @@ def clone_supabase_repo(update_supabase=False):
                 "https://github.com/supabase/supabase.git",
             ]
         )
-        run_command(["git", "sparse-checkout", "init", "--cone"], cwd="supabase")
-        run_command(["git", "sparse-checkout", "set", "docker"], cwd="supabase")
-        run_command(["git", "checkout", "master"], cwd="supabase")
+        run_command(["git", "sparse-checkout", "init", "--cone"], cwd=supabase_dir)
+        run_command(["git", "sparse-checkout", "set", "docker"], cwd=supabase_dir)
+        run_command(["git", "checkout", "master"], cwd=supabase_dir)
     elif update_supabase:
-        print("Updating Supabase repository (--update-supabase)...")
-        pooler_rel = os.path.join("docker", "volumes", "pooler", "pooler.exs")
-        run_command(["git", "checkout", "--", pooler_rel], cwd="supabase", check=False)
-        run_command(["git", "pull"], cwd="supabase")
+        _emit("Updating Supabase repository (--update-supabase)...")
+        pooler_rel = Path("docker") / "volumes" / "pooler" / "pooler.exs"
+        run_command(["git", "checkout", "--", str(pooler_rel)], cwd=supabase_dir, check=False)
+        run_command(["git", "pull"], cwd=supabase_dir)
     else:
-        print(
+        _emit(
             "Supabase repository already exists (skipping git pull; pass --update-supabase to update)."
         )
 
 
-def fix_windows_line_endings():
+def fix_windows_line_endings() -> None:
     """
-    Fix CRLF line endings in mounted shell and Supabase config files on Windows.
-
+    Normalize CRLF line endings to LF in mounted Supabase config files on Windows.
     """
     if platform.system() != "Windows":
         return
 
-    targets = [
-        os.path.join("supabase", "docker", "volumes", "pooler", "pooler.exs"),
-    ]
+    targets = (Path("supabase") / "docker" / "volumes" / "pooler" / "pooler.exs",)
     for target_path in targets:
-        if not os.path.exists(target_path):
+        if not target_path.exists():
             continue
 
-        print(f"Fixing Windows line endings in {target_path}...")
+        _emit(f"Fixing Windows line endings in {target_path}...")
         try:
-            with open(target_path, "rb") as f:
-                content = f.read()
+            content = target_path.read_bytes()
             if b"\r\n" in content:
-                content = content.replace(b"\r\n", b"\n")
-                with open(target_path, "wb") as f:
-                    f.write(content)
-                print(f"Fixed line endings in {target_path}")
+                target_path.write_bytes(content.replace(b"\r\n", b"\n"))
+                _emit(f"Fixed line endings in {target_path}")
             else:
-                print(f"{target_path} already uses LF line endings.")
-        except Exception as e:
-            print(f"Warning: Could not fix line endings in {target_path}: {e}")
+                _emit(f"{target_path} already uses LF line endings.")
+        except OSError as exc:
+            _emit(f"Warning: Could not fix line endings in {target_path}: {exc}")
 
 
-def check_supabase_env_sync():
+def check_supabase_env_sync(
+    env_path: Path | str = ".env",
+    supabase_example_path: Path | str = "supabase/docker/.env.example",
+) -> list[str]:
     """
-    Warn if supabase/docker/.env.example defines active keys missing from root .env.
+    Warn if ``supabase/docker/.env.example`` defines active keys missing from root ``.env``.
 
+    Keys belonging exclusively to optional Supabase overrides (such as ``CERTBOT_EMAIL``,
+    ``COMPOSE_FILE``, ``MINIO_ROOT_USER``, and ``PROXY_DOMAIN``) are ignored.
+
+    Args:
+        env_path: Path to the root ``.env`` file.
+        supabase_example_path: Path to Supabase's upstream ``.env.example``.
+
+    Returns:
+        Sorted list of missing active key names.
     """
-    supa_example = os.path.join("supabase", "docker", ".env.example")
-    if not os.path.exists(supa_example) or not os.path.exists(".env"):
-        return
+    root_env = Path(env_path)
+    supa_example = Path(supabase_example_path)
+    if not supa_example.exists() or not root_env.exists():
+        return []
 
-    def parse_keys(path):
-        keys = set()
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if s and not s.startswith("#") and "=" in s:
-                    keys.add(s.split("=", 1)[0].strip())
-        return keys
-
-    root_keys = parse_keys(".env")
-    supa_keys = parse_keys(supa_example)
-    missing = sorted(supa_keys - root_keys)
+    root_keys = set(parse_env_file(root_env))
+    supa_keys = set(parse_env_file(supa_example))
+    missing = sorted(supa_keys - root_keys - OPTIONAL_SUPABASE_ONLY_KEYS)
     if missing:
-        print(
+        _emit(
             "Warning: The following keys in supabase/docker/.env.example are missing from .env: "
             + ", ".join(missing)
         )
+    return missing
 
 
-def prepare_supabase_env():
+def collect_supabase_compose_keys(supabase_docker_dir: Path) -> set[str]:
     """
-    Copy .env to .env in supabase/docker.
+    Collect all environment variable names referenced by Supabase Compose files.
 
+    Args:
+        supabase_docker_dir: Path to ``supabase/docker``.
+
+    Returns:
+        Set of variable names interpolated in base or optional Supabase Compose YAML files.
     """
-    supabase_docker_dir = os.path.join("supabase", "docker")
-    if not os.path.isdir(supabase_docker_dir):
-        print(f"Warning: {supabase_docker_dir} directory not found; skipping Supabase .env copy.")
-        return
-
-    env_path = os.path.join(supabase_docker_dir, ".env")
-    env_example_path = ".env"
-    print("Copying .env in root to .env in supabase/docker...")
-    shutil.copyfile(env_example_path, env_path)
+    keys: set[str] = set()
+    compose_files = sorted(supabase_docker_dir.glob("docker-compose*.yml"))
+    for compose_file in compose_files:
+        text = compose_file.read_text(encoding="utf-8")
+        keys.update(COMPOSE_VAR_PATTERN.findall(text))
+        keys.update(COMPOSE_BARE_ENV_PATTERN.findall(text))
+    return keys
 
 
-def pull_images(profile=None, environment=None):
+def prepare_supabase_env(
+    env_path: Path | str = ".env",
+    supabase_docker_dir: Path | str = "supabase/docker",
+) -> list[str]:
+    """
+    Write a scoped ``supabase/docker/.env`` containing only Supabase-referenced keys.
+
+    Avoids duplicating non-Supabase secrets (n8n, Neo4j, Langfuse, Bifrost) and
+    personal comments into the gitignored Supabase checkout directory.
+
+    Args:
+        env_path: Path to the root ``.env`` file.
+        supabase_docker_dir: Path to ``supabase/docker``.
+
+    Returns:
+        List of environment variable names written to ``supabase/docker/.env``.
+    """
+    target_dir = Path(supabase_docker_dir)
+    if not target_dir.is_dir():
+        _emit(f"Warning: {target_dir} directory not found; skipping Supabase .env generation.")
+        return []
+
+    root_env = Path(env_path)
+    allowed_keys = collect_supabase_compose_keys(target_dir)
+    supa_example = target_dir / ".env.example"
+    if supa_example.exists():
+        allowed_keys.update(parse_env_file(supa_example))
+    allowed_keys -= OPTIONAL_SUPABASE_ONLY_KEYS
+
+    lines_out = [
+        "# Auto-generated by start_services.py (Supabase-scoped keys only).",
+        "# Edit root .env instead; this file is regenerated on every start.",
+    ]
+    written_keys: list[str] = []
+
+    with root_env.open(encoding="utf-8") as handle:
+        for raw_line in handle:
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key = stripped.split("=", 1)[0].strip()
+            if key in allowed_keys:
+                lines_out.append(raw_line.rstrip("\r\n"))
+                written_keys.append(key)
+
+    target_env = target_dir / ".env"
+    _emit(f"Writing scoped Supabase env ({len(written_keys)} keys) to {target_env}...")
+    target_env.write_text("\n".join(lines_out) + "\n", encoding="utf-8")
+    return written_keys
+
+
+def _build_compose_base_cmd(
+    profile: str | None = None, environment: str | None = None
+) -> list[str]:
+    """Build the common ``docker compose`` command prefix for the ``localai`` project."""
+    cmd = [*get_compose_cmd(), "-p", "localai"]
+    if profile and profile != "none":
+        cmd.extend(["--profile", profile])
+    cmd.extend(["-f", "docker-compose.yml"])
+    if environment == "private":
+        cmd.extend(["-f", "docker-compose.override.private.yml"])
+    elif environment == "public":
+        cmd.extend(["-f", "docker-compose.override.public.yml"])
+    return cmd
+
+
+def pull_images(profile: str | None = None, environment: str | None = None) -> None:
     """
     Pull the latest container images for both local AI and included Supabase services.
 
+    Args:
+        profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
+        environment: Deployment environment (``private`` or ``public``).
     """
-    print("Pulling latest container images for project 'localai'...")
-    cmd = [*get_compose_cmd(), "-p", "localai"]
-    if profile and profile != "none":
-        cmd.extend(["--profile", profile])
-    cmd.extend(["-f", "docker-compose.yml"])
-    if environment == "private":
-        cmd.extend(["-f", "docker-compose.override.private.yml"])
-    elif environment == "public":
-        cmd.extend(["-f", "docker-compose.override.public.yml"])
-    cmd.append("pull")
+    _emit("Pulling latest container images for project 'localai'...")
+    cmd = [*_build_compose_base_cmd(profile, environment), "pull"]
     run_command(cmd)
 
 
-def stop_existing_containers(profile=None, environment=None):
+def stop_existing_containers(profile: str | None = None, environment: str | None = None) -> None:
     """
-    Stop existing containers for the unified project 'localai'.
+    Stop and remove existing containers for the unified project ``localai``.
 
+    Args:
+        profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
+        environment: Deployment environment (``private`` or ``public``).
     """
-    print("Stopping and removing existing containers for the unified project 'localai'...")
-    cmd = [*get_compose_cmd(), "-p", "localai"]
-    if profile and profile != "none":
-        cmd.extend(["--profile", profile])
-    cmd.extend(["-f", "docker-compose.yml"])
-    if environment == "private":
-        cmd.extend(["-f", "docker-compose.override.private.yml"])
-    elif environment == "public":
-        cmd.extend(["-f", "docker-compose.override.public.yml"])
-    cmd.append("down")
+    _emit("Stopping and removing existing containers for the unified project 'localai'...")
+    cmd = [*_build_compose_base_cmd(profile, environment), "down"]
     run_command(cmd)
 
 
-def start_supabase(environment=None):
+def start_local_ai(profile: str | None = None, environment: str | None = None) -> None:
     """
-    Start the Supabase services (using its compose file).
+    Start the unified Supabase and local AI stack in a single Compose pass.
 
+    Compose enforces health-based ordering (``db`` -> Supabase/``n8n``, ``redis`` ->
+    ``searxng``/Langfuse, ``bifrost`` -> ``open-webui``) and applies environment port
+    overrides from the first moment containers bind.
+
+    Args:
+        profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
+        environment: Deployment environment (``private`` or ``public``).
     """
-    print("Starting Supabase services...")
-    cmd = [*get_compose_cmd(), "-p", "localai", "-f", "supabase/docker/docker-compose.yml"]
-    if environment and environment == "public":
-        cmd.extend(["-f", "docker-compose.override.public.supabase.yml"])
-    cmd.extend(["up", "-d"])
+    _emit("Starting unified localai stack (Supabase + local AI services)...")
+    cmd = [*_build_compose_base_cmd(profile, environment), "up", "-d"]
     run_command(cmd)
 
 
-def start_local_ai(profile=None, environment=None):
+def generate_searxng_secret_key(check_only: bool = False) -> None:
     """
-    Start the local AI services (using its compose file).
+    Ensure ``searxng/settings.yml`` exists and replaces the placeholder secret key.
 
+    Args:
+        check_only: When ``True``, inspect state without creating or modifying files.
     """
-    print("Starting local AI services...")
-    cmd = [*get_compose_cmd(), "-p", "localai"]
-    if profile and profile != "none":
-        cmd.extend(["--profile", profile])
-    cmd.extend(["-f", "docker-compose.yml"])
-    if environment and environment == "private":
-        cmd.extend(["-f", "docker-compose.override.private.yml"])
-    if environment and environment == "public":
-        cmd.extend(["-f", "docker-compose.override.public.yml"])
-    cmd.extend(["up", "-d"])
-    run_command(cmd)
+    _emit("Checking SearXNG settings...")
 
+    settings_path = Path("searxng") / "settings.yml"
+    settings_base_path = Path("searxng") / "settings-base.yml"
 
-def generate_searxng_secret_key(check_only=False):
-    """
-    Ensure searxng/settings.yml exists and replace the placeholder secret key using Python secrets.
-    When check_only=True, only inspects state without modifying files.
-
-    """
-    print("Checking SearXNG settings...")
-
-    settings_path = os.path.join("searxng", "settings.yml")
-    settings_base_path = os.path.join("searxng", "settings-base.yml")
-
-    if not os.path.exists(settings_base_path):
-        print(f"Warning: SearXNG base settings file not found at {settings_base_path}")
+    if not settings_base_path.exists():
+        _emit(f"Warning: SearXNG base settings file not found at {settings_base_path}")
         return
 
-    if not os.path.exists(settings_path):
+    if not settings_path.exists():
         if check_only:
-            print(
+            _emit(
                 f"SearXNG settings.yml not created yet (will be generated from {settings_base_path} on start)."
             )
             return
-        print(f"SearXNG settings.yml not found. Creating from {settings_base_path}...")
+        _emit(f"SearXNG settings.yml not found. Creating from {settings_base_path}...")
         try:
             shutil.copyfile(settings_base_path, settings_path)
-            print(f"Created {settings_path} from {settings_base_path}")
-        except Exception as e:
-            print(f"Error creating settings.yml: {e}")
+            _emit(f"Created {settings_path} from {settings_base_path}")
+        except OSError as exc:
+            _emit(f"Error creating settings.yml: {exc}")
             return
     else:
-        print(f"SearXNG settings.yml already exists at {settings_path}")
+        _emit(f"SearXNG settings.yml already exists at {settings_path}")
 
     try:
-        with open(settings_path, encoding="utf-8") as f:
-            content = f.read()
-
+        content = settings_path.read_text(encoding="utf-8")
         if "ultrasecretkey" in content:
             if check_only:
-                print(
+                _emit(
                     "SearXNG settings.yml still uses placeholder secret key (will be generated on start)."
                 )
                 return
-            print("Generating SearXNG secret key...")
+            _emit("Generating SearXNG secret key...")
             random_key = secrets.token_hex(32)
             updated = content.replace("ultrasecretkey", random_key)
-            with open(settings_path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(updated)
-            print("SearXNG secret key generated successfully.")
+            settings_path.write_text(updated, encoding="utf-8", newline="\n")
+            _emit("SearXNG secret key generated successfully.")
         else:
-            print("SearXNG secret key is already configured.")
-    except Exception as e:
-        print(f"Error checking/generating SearXNG secret key: {e}")
+            _emit("SearXNG secret key is already configured.")
+        if re.search(r"^\s*redis:\s*$", content, re.MULTILINE):
+            _emit(
+                "Warning: searxng/settings.yml still uses deprecated 'redis:' key; "
+                "update it to 'valkey:' (matching searxng/settings-base.yml)."
+            )
+    except OSError as exc:
+        _emit(f"Error checking/generating SearXNG secret key: {exc}")
 
 
-def check_and_fix_docker_compose_for_searxng(check_only=False):
+def run_preflight_checks(environment: str = "private") -> None:
     """
-    Check and toggle SearXNG's cap_drop directive in docker-compose.yml based on
-    whether searxng/uwsgi.ini has been generated yet.
+    Validate prerequisites without cloning Supabase, modifying configs, or starting containers.
 
+    Args:
+        environment: Target deployment environment (``private`` or ``public``).
     """
-    docker_compose_path = "docker-compose.yml"
-    if not os.path.exists(docker_compose_path):
-        print(f"Warning: Docker Compose file not found at {docker_compose_path}")
-        return
-
-    try:
-        with open(docker_compose_path, "rb") as raw_file:
-            raw_bytes = raw_file.read()
-        line_sep = "\r\n" if b"\r\n" in raw_bytes else "\n"
-        content = raw_bytes.decode("utf-8")
-
-        uwsgi_path = os.path.join("searxng", "uwsgi.ini")
-        is_first_run = not os.path.exists(uwsgi_path)
-
-        searxng_block_re = re.compile(
-            r"(^  searxng:\r?\n(?:^(?!  [a-zA-Z0-9_-]+:).*(?:\r?\n|$))*)",
-            re.MULTILINE,
-        )
-        match = searxng_block_re.search(content)
-        if not match:
-            print("Warning: Could not locate searxng service block in docker-compose.yml.")
-            return
-
-        block = match.group(1)
-        active_cap_re = re.compile(r"^    cap_drop:\r?\n      - ALL", re.MULTILINE)
-        commented_cap_re = re.compile(
-            r"^    # cap_drop: # Temporarily commented out for SearXNG first run\r?\n    #   - ALL",
-            re.MULTILINE,
-        )
-
-        if check_only:
-            state = (
-                "first run (no searxng/uwsgi.ini)"
-                if is_first_run
-                else "initialized (searxng/uwsgi.ini present)"
-            )
-            cap_state = (
-                "active"
-                if active_cap_re.search(block)
-                else ("commented" if commented_cap_re.search(block) else "custom")
-            )
-            print(f"SearXNG state: {state}; cap_drop: {cap_state}.")
-            return
-
-        new_block = block
-        if is_first_run and active_cap_re.search(block):
-            print(
-                "First run detected for SearXNG (searxng/uwsgi.ini missing). Temporarily commenting out SearXNG 'cap_drop: - ALL'..."
-            )
-            new_block = active_cap_re.sub(
-                f"    # cap_drop: # Temporarily commented out for SearXNG first run{line_sep}    #   - ALL",
-                block,
-                count=1,
-            )
-            print(
-                "Note: After the first run generates searxng/uwsgi.ini, re-running start_services.py will re-enable 'cap_drop'."
-            )
-        elif not is_first_run and commented_cap_re.search(block):
-            print(
-                "SearXNG has been initialized (searxng/uwsgi.ini found). Re-enabling SearXNG 'cap_drop: - ALL'..."
-            )
-            new_block = commented_cap_re.sub(
-                f"    cap_drop:{line_sep}      - ALL",
-                block,
-                count=1,
-            )
-
-        if new_block != block:
-            modified_content = content[: match.start(1)] + new_block + content[match.end(1) :]
-            with open(docker_compose_path, "wb") as file:
-                file.write(modified_content.encode("utf-8"))
-    except Exception as e:
-        print(f"Error checking/modifying docker-compose.yml for SearXNG: {e}")
-
-
-def run_preflight_checks(environment="private"):
-    """
-    Validate prerequisites without cloning Supabase, modifying configs, or starting any containers.
-
-    """
-    print("Running preflight prerequisite checks (--check)...")
+    _emit("Running preflight prerequisite checks (--check)...")
     hard_error = False
 
     validate_env_file(environment=environment)
     check_supabase_env_sync()
     generate_searxng_secret_key(check_only=True)
-    check_and_fix_docker_compose_for_searxng(check_only=True)
 
     git_path = shutil.which("git")
     if git_path:
-        print(f"Git found: {git_path}")
+        _emit(f"Git found: {git_path}")
     else:
-        print("Error: git CLI not found on PATH.")
+        _emit_error("Error: git CLI not found on PATH.")
         hard_error = True
 
     docker_path = shutil.which("docker")
     if docker_path:
-        print(f"Docker CLI found: {docker_path}")
+        _emit(f"Docker CLI found: {docker_path}")
     else:
-        print("Error: docker CLI not found on PATH.")
+        _emit_error("Error: docker CLI not found on PATH.")
         hard_error = True
 
     compose_cmd = get_compose_cmd()
@@ -479,12 +608,14 @@ def run_preflight_checks(environment="private"):
         [*compose_cmd, "version"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
+        timeout=15,
     )
     if compose_check.returncode == 0:
-        print(f"Compose CLI ready ({' '.join(compose_cmd)}): {compose_check.stdout.strip()}")
+        _emit(f"Compose CLI ready ({' '.join(compose_cmd)}): {compose_check.stdout.strip()}")
     else:
-        print(f"Error: Compose CLI unavailable ({' '.join(compose_cmd)}).")
+        _emit_error(f"Error: Compose CLI unavailable ({' '.join(compose_cmd)}).")
         hard_error = True
 
     if docker_path:
@@ -492,38 +623,38 @@ def run_preflight_checks(environment="private"):
             ["docker", "info"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
+            timeout=15,
         )
         if daemon_check.returncode == 0:
-            print("Docker daemon is running and reachable.")
+            _emit("Docker daemon is running and reachable.")
         else:
-            print(
+            _emit(
                 "Warning: Docker daemon is not running yet (start Docker Desktop before launching containers)."
             )
 
-    supabase_compose = os.path.join("supabase", "docker", "docker-compose.yml")
-    if os.path.exists(supabase_compose):
-        print(f"Supabase checkout present: {supabase_compose}")
+    supabase_compose = Path("supabase") / "docker" / "docker-compose.yml"
+    if supabase_compose.exists():
+        _emit(f"Supabase checkout present: {supabase_compose}")
     else:
-        print("Supabase checkout not yet cloned (will be sparse-cloned on first start).")
+        _emit("Supabase checkout not yet cloned (will be sparse-cloned on first start).")
 
     if hard_error:
         sys.exit(1)
-    print("Preflight checks completed.")
+    _emit("Preflight checks completed.")
 
 
-def refresh_optional_services_state():
+def refresh_optional_services_state() -> None:
     """
-    Refresh dashboard/state/services-state.json (read-only Docker inspect) without
-    starting, stopping, or failing the main bootstrap sequence.
-
+    Refresh ``dashboard/state/services-state.json`` without blocking bootstrap on failure.
     """
-    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage_services.py")
-    if not os.path.exists(script_path):
+    script_path = Path(__file__).resolve().parent / "manage_services.py"
+    if not script_path.exists():
         return
     try:
         result = subprocess.run(
-            [sys.executable, script_path, "sync", "--updated-by", "start_services"],
+            [sys.executable, str(script_path), "sync", "--updated-by", "start_services"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -531,27 +662,36 @@ def refresh_optional_services_state():
             timeout=30,
         )
         if result.returncode == 0:
-            print("Refreshed optional services state snapshot for dashboard.")
+            _emit("Refreshed optional services state snapshot for dashboard.")
         else:
             detail = (result.stderr or result.stdout).strip()
-            print(f"Warning: Could not refresh optional services state snapshot: {detail}")
+            _emit(f"Warning: Could not refresh optional services state snapshot: {detail}")
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"Warning: Could not refresh optional services state snapshot: {exc}")
+        _emit(f"Warning: Could not refresh optional services state snapshot: {exc}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Start the local AI and Supabase services.")
+def build_parser() -> argparse.ArgumentParser:
+    """
+    Build the CLI argument parser for ``start_services.py``.
+
+    Returns:
+        Configured ``ArgumentParser`` instance.
+    """
+    parser = argparse.ArgumentParser(
+        description="Start the local AI and Supabase services.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
     parser.add_argument(
         "--profile",
         choices=["cpu", "gpu-nvidia", "gpu-amd", "none"],
         default="cpu",
-        help="Profile to use for Docker Compose (default: cpu)",
+        help="Profile to use for Docker Compose",
     )
     parser.add_argument(
         "--environment",
         choices=["private", "public"],
         default="private",
-        help="Environment to use for Docker Compose (default: private)",
+        help="Environment to use for Docker Compose",
     )
     parser.add_argument(
         "--update-supabase",
@@ -568,11 +708,25 @@ def main():
         action="store_true",
         help="Validate .env, SearXNG settings, and host prerequisites without cloning or starting containers",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """
+    Run preflight checks or bootstrap the unified ``localai`` Docker Compose stack.
+
+    Args:
+        argv: Optional argument list; defaults to ``sys.argv[1:]``.
+
+    Returns:
+        Process exit code (``0`` on success).
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.check:
         run_preflight_checks(environment=args.environment)
-        return
+        return 0
 
     validate_env_file(environment=args.environment)
     clone_supabase_repo(update_supabase=args.update_supabase)
@@ -580,26 +734,13 @@ def main():
     check_supabase_env_sync()
     prepare_supabase_env()
 
-    # Generate SearXNG secret key and check docker-compose.yml
     generate_searxng_secret_key()
-    check_and_fix_docker_compose_for_searxng(check_only=False)
 
     if args.upgrade:
         pull_images(args.profile, args.environment)
 
     stop_existing_containers(args.profile, args.environment)
-
-    # Start Supabase first
-    start_supabase(args.environment)
-
-    # Give Supabase some time to initialize
-    print("Waiting for Supabase to initialize...")
-    time.sleep(10)
-
-    # Then start the local AI services
     start_local_ai(args.profile, args.environment)
-
-    # Read-only snapshot refresh for dashboard optional-services state (never blocks boot)
     refresh_optional_services_state()
 
     env = parse_env_file(".env")
@@ -613,8 +754,9 @@ def main():
         )
     else:
         dashboard_url = f"http://localhost:{dashboard_port}"
-    print(f"Dashboard available at: {dashboard_url}")
+    _emit(f"Dashboard available at: {dashboard_url}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

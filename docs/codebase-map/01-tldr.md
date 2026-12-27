@@ -39,8 +39,8 @@ Bootstraps and manages a self-hosted AI and low-code stack under Docker Compose 
 
 ## Main complexity areas
 
-1. **Two-stage Compose startup** (`start_services.py:593-600`): starts `supabase/docker/docker-compose.yml`, sleeps 10s, then starts `docker-compose.yml` (which also `include:`s Supabase).
-2. **Private vs. public exposure**: private binds services to `127.0.0.1` and adds `docker-socket-proxy` + `stack-control` on `control-internal`; public resets Supabase host ports and exposes only Caddy `:80/:443`.
+1. **Unified single-pass Compose startup** (`start_services.py`): writes a scoped `supabase/docker/.env` and starts `docker-compose.yml` (which `include:`s Supabase) with health-based `depends_on` (`db` → Supabase/`n8n`, `redis` → `searxng`/Langfuse, `bifrost` → `open-webui`).
+2. **Private vs. public exposure**: private binds every port (including Caddy & Supabase `api-gw`/`supavisor`) strictly to `127.0.0.1` and adds `docker-socket-proxy` + `stack-control` on `control-internal`; public resets `api-gw` & `supavisor` ports and exposes only Caddy `:80/:443`.
 3. **Optional-group lifecycle**: `manage_services.py` controls 4 heavy groups (`neo4j`, `langflow`, `qdrant`, `langfuse`) with staged health waits and startup reconciliation (`RECONCILE_ON_START=true`).
 
 ## If you remember only 5 things

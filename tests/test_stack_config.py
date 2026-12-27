@@ -1,0 +1,353 @@
+"""Configuration integrity and bootstrap validation tests for MyHub (localai)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+import start_services
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _valid_env_text(**overrides: str) -> str:
+    """Build a minimal valid root ``.env`` text for isolated validation tests."""
+    values = {
+        "ENCRYPTION_KEY": "a" * 64,
+        "POSTGRES_PASSWORD": "safe-password-1234567890",
+        "N8N_ENCRYPTION_KEY": "n" * 64,
+        "N8N_USER_MANAGEMENT_JWT_SECRET": "j" * 64,
+        "JWT_SECRET": "s" * 64,
+        "DASHBOARD_PASSWORD": "strong-dashboard-password",
+        "POOLER_TENANT_ID": "2042",
+        "PG_META_CRYPTO_KEY": "m" * 40,
+        "REALTIME_DB_ENC_KEY": "r" * 16,
+        "SECRET_KEY_BASE": "k" * 64,
+        "VAULT_ENC_KEY": "v" * 32,
+        "NEO4J_AUTH": "neo4j/strong-neo4j-pass",
+        "CLICKHOUSE_PASSWORD": "c" * 32,
+        "MINIO_ROOT_PASSWORD": "o" * 32,
+        "LANGFUSE_SALT": "l" * 32,
+        "NEXTAUTH_SECRET": "x" * 32,
+    }
+    values.update(overrides)
+    return "\n".join(f"{key}={value}" for key, value in values.items()) + "\n"
+
+
+def test_public_overrides_reset_api_gw_and_supavisor_only() -> None:
+    """Public overrides must reset Envoy (api-gw) and Supavisor without stale services."""
+    for filename in (
+        "docker-compose.override.public.yml",
+        "docker-compose.override.public.supabase.yml",
+    ):
+        text = (REPO_ROOT / filename).read_text(encoding="utf-8")
+        assert "analytics:" not in text
+        assert "kong:" not in text
+        assert "api-gw:\n    ports: !reset null" in text.replace("\r\n", "\n")
+        assert "supavisor:\n    ports: !reset null" in text.replace("\r\n", "\n")
+
+
+def test_private_override_binds_all_ports_to_loopback() -> None:
+    """Private override must bind Caddy, Envoy, Supavisor, and localai ports to 127.0.0.1."""
+    text = (REPO_ROOT / "docker-compose.override.private.yml").read_text(encoding="utf-8")
+    normalized = text.replace("\r\n", "\n")
+    for service in ("caddy:", "api-gw:", "supavisor:"):
+        assert f"  {service}\n    ports: !override" in normalized
+
+    port_lines = re.findall(r"^\s*-\s+([^\s#=]+:\d+[^\s#]*)\s*$", normalized, re.MULTILINE)
+    assert port_lines
+    for binding in port_lines:
+        if binding.startswith("/"):
+            continue
+        assert binding.startswith("127.0.0.1:"), f"Non-loopback binding in private mode: {binding}"
+
+
+def test_docker_compose_invariants() -> None:
+    """Verify key runtime invariants across base docker-compose.yml."""
+    text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    assert "- N8N_WEBHOOK_URL=" in text
+    assert "- WEBHOOK_URL=" not in text
+    assert (
+        "n8n:\n    <<: *service-n8n\n    container_name: n8n\n    restart: unless-stopped\n    depends_on:\n      db:\n        condition: service_healthy"
+        in text
+    )
+    assert (
+        "container_name: open-webui\n    depends_on:\n      bifrost:\n        condition: service_healthy"
+        in text
+    )
+    assert "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}" not in text
+    assert "    - CUDA_VISIBLE_DEVICES\n" in text
+    assert "host.docker.internal,ollama,bifrost" in text
+
+    assert "GRANIAN_WORKERS=${SEARXNG_GRANIAN_WORKERS:-1}" in text
+    assert "GRANIAN_BLOCKING_THREADS=${SEARXNG_GRANIAN_BLOCKING_THREADS:-4}" in text
+    assert "UWSGI_WORKERS" not in text
+    assert "UWSGI_THREADS" not in text
+    assert "# cap_drop:" not in text
+    assert "    cap_drop:\n      - ALL\n" in text
+
+
+def test_bifrost_config_json_structure() -> None:
+    """Bifrost config.json must keep SQLite stores, Ollama wiring, and Langfuse v4 OTel headers."""
+    data = json.loads((REPO_ROOT / "bifrost" / "config.json").read_text(encoding="utf-8"))
+    assert data["config_store"]["enabled"] is True
+    assert data["config_store"]["type"] == "sqlite"
+    assert data["logs_store"]["enabled"] is True
+    assert data["logs_store"]["type"] == "sqlite"
+
+    ollama = data["providers"]["ollama"]
+    assert ollama["network_config"]["base_url"] == "http://ollama:11434"
+    assert ollama["network_config"]["allow_private_network"] is True
+
+    otel_plugins = [plugin for plugin in data["plugins"] if plugin.get("name") == "otel"]
+    assert len(otel_plugins) == 1
+    otel_config = otel_plugins[0]["config"]
+    assert otel_config["collector_url"] == "http://langfuse-web:3000/api/public/otel"
+    assert otel_config["protocol"] == "http"
+    assert otel_config["headers"]["Authorization"] == "env.BIFROST_LANGFUSE_AUTH"
+    assert otel_config["headers"]["x-langfuse-ingestion-version"] == "4"
+
+
+def test_langfuse_clickhouse_xml_configs() -> None:
+    """All ClickHouse XML overrides must parse and satisfy the 26.8 projection sanity check."""
+    xml_files = sorted((REPO_ROOT / "langfuse" / "clickhouse").rglob("*.xml"))
+    assert len(xml_files) == 3
+
+    pool_size = 0
+    concurrency_ratio = 0
+    for xml_file in xml_files:
+        root = ET.parse(xml_file).getroot()  # noqa: S314 - trusted repo-local XML config
+        assert root.tag == "clickhouse"
+        pool_node = root.find("background_pool_size")
+        ratio_node = root.find("background_merges_mutations_concurrency_ratio")
+        if pool_node is not None and pool_node.text:
+            pool_size = int(pool_node.text.strip())
+        if ratio_node is not None and ratio_node.text:
+            concurrency_ratio = int(ratio_node.text.strip())
+
+    assert pool_size * concurrency_ratio >= 25
+
+
+def test_searxng_settings_base_uses_valkey() -> None:
+    """SearXNG base settings should use the non-deprecated valkey.url section."""
+    text = (REPO_ROOT / "searxng" / "settings-base.yml").read_text(encoding="utf-8")
+    assert "valkey:\n" in text.replace("\r\n", "\n")
+    assert "valkey://redis:6379/0" in text
+    assert not re.search(r"^redis:\s*$", text, re.MULTILINE)
+
+
+def test_env_example_consistency() -> None:
+    """Check .env.example for typos, swapped key prefixes, stale vars, and bad defaults."""
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "Bifropst" not in text
+    assert 'LANGFUSE_SECRET_KEY="pk-lf-' not in text
+    assert 'LANGFUSE_PUBLIC_KEY="sk-lf-' not in text
+    assert "BIFROST_LANGFUSE_AUTH=\n" in text
+    assert "<some-key>" not in text
+    assert "# CUDA_VISIBLE_DEVICES=0,1\n" in text
+    assert "\nCUDA_VISIBLE_DEVICES=" not in text
+    assert "API_EXTERNAL_URL=http://localhost:8000/auth/v1\n" in text
+    assert "PGRST_DB_SCHEMAS=public,graphql_public\n" in text
+    assert "ENABLE_GOOGLE_SIGNUP" not in text
+    assert "IMGPROXY_ENABLE_WEBP_DETECTION" not in text
+    assert "SEARXNG_UWSGI_" not in text
+    assert "http://localhost:8090" in text
+    assert "http://localhost (port 80)" not in text
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expect_warning"),
+    [
+        ("", False),
+        ("Basic <some-key>", True),
+        ("Bearer abc", True),
+        ("Basic !!!not-base64!!!", True),
+        ("Basic " + base64.b64encode(b"no-colon-here").decode("ascii"), True),
+        (
+            "Basic " + base64.b64encode(b"cmy4e94o30009uh07bfrci7dd:sk-lf-secret").decode("ascii"),
+            True,
+        ),
+        ("Basic " + base64.b64encode(b"pk-lf-valid:wrong-secret").decode("ascii"), True),
+        ("Basic " + base64.b64encode(b"pk-lf-valid:sk-lf-valid").decode("ascii"), False),
+    ],
+)
+def test_validate_bifrost_langfuse_auth_cases(raw_value: str, expect_warning: bool) -> None:
+    """Bifrost Langfuse Basic auth validation must enforce pk-lf:sk-lf without leaking secrets."""
+    warning = start_services.validate_bifrost_langfuse_auth(raw_value)
+    assert (warning is not None) is expect_warning
+    if warning is not None:
+        assert "sk-lf-secret" not in warning
+        assert "cmy4e94o30009uh07bfrci7dd" not in warning
+
+
+def test_validate_env_file_rejects_empty_cuda_visible_devices(tmp_path: Path) -> None:
+    """Empty CUDA_VISIBLE_DEVICES hides all GPUs and must exit 1."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(_valid_env_text(CUDA_VISIBLE_DEVICES=""), encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc_info:
+        start_services.validate_env_file(environment="private", env_path=env_file)
+    assert exc_info.value.code == 1
+
+
+def test_validate_env_file_warns_without_leaking_values(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Placeholder secrets and bad tracing headers should emit warnings without echoing values."""
+    secret_marker = "cmy4e94o30009uh07bfrci7dd:sk-lf-never-print-me"
+    bad_auth = "Basic " + base64.b64encode(secret_marker.encode("utf-8")).decode("ascii")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        _valid_env_text(
+            REALTIME_DB_ENC_KEY="supabaserealtime",
+            BIFROST_LANGFUSE_AUTH=bad_auth,
+            LANGFUSE_BASE_URL="http://localhost:3000",
+        ),
+        encoding="utf-8",
+    )
+
+    start_services.validate_env_file(environment="private", env_path=env_file)
+    stdout = capsys.readouterr().out
+    assert "REALTIME_DB_ENC_KEY" in stdout
+    assert "BIFROST_LANGFUSE_AUTH" in stdout
+    assert "LANGFUSE_BASE_URL" in stdout
+    assert "sk-lf-never-print-me" not in stdout
+    assert bad_auth not in stdout
+
+
+def test_check_supabase_env_sync_ignores_optional_override_keys(tmp_path: Path) -> None:
+    """Optional Supabase override-only keys must not produce false-positive sync warnings."""
+    root_env = tmp_path / ".env"
+    supa_example = tmp_path / ".env.example"
+    root_env.write_text("POSTGRES_PASSWORD=abc\n", encoding="utf-8")
+    supa_example.write_text(
+        "POSTGRES_PASSWORD=x\nCERTBOT_EMAIL=a@b\nCOMPOSE_FILE=x\nMINIO_ROOT_USER=m\nPROXY_DOMAIN=d\nNEW_REQUIRED=1\n",
+        encoding="utf-8",
+    )
+
+    missing = start_services.check_supabase_env_sync(
+        env_path=root_env,
+        supabase_example_path=supa_example,
+    )
+    assert missing == ["NEW_REQUIRED"]
+
+
+def test_prepare_supabase_env_scopes_keys_and_strips_comments(tmp_path: Path) -> None:
+    """prepare_supabase_env must copy only Supabase-referenced keys and never comments or app secrets."""
+    supa_dir = tmp_path / "supabase" / "docker"
+    supa_dir.mkdir(parents=True)
+    (supa_dir / "docker-compose.yml").write_text(
+        "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}\n      API_EXTERNAL_URL: ${API_EXTERNAL_URL}\n",
+        encoding="utf-8",
+    )
+    root_env = tmp_path / ".env"
+    root_env.write_text(
+        "# personal comment password=should-not-copy\n"
+        "POSTGRES_PASSWORD=pg-secret\n"
+        "API_EXTERNAL_URL=http://localhost:8000/auth/v1\n"
+        "N8N_ENCRYPTION_KEY=n8n-secret\n"
+        "BIFROST_ENCRYPTION_KEY=bifrost-secret\n"
+        "LANGFUSE_SALT=langfuse-secret\n",
+        encoding="utf-8",
+    )
+
+    written = start_services.prepare_supabase_env(
+        env_path=root_env,
+        supabase_docker_dir=supa_dir,
+    )
+    assert written == ["POSTGRES_PASSWORD", "API_EXTERNAL_URL"]
+    content = (supa_dir / ".env").read_text(encoding="utf-8")
+    assert "POSTGRES_PASSWORD=pg-secret" in content
+    assert "API_EXTERNAL_URL=http://localhost:8000/auth/v1" in content
+    assert "should-not-copy" not in content
+    assert "N8N_ENCRYPTION_KEY" not in content
+    assert "BIFROST_ENCRYPTION_KEY" not in content
+    assert "LANGFUSE_SALT" not in content
+
+
+def test_docker_compose_config_private_and_public_resolve() -> None:
+    """Resolved Compose configs must isolate ports strictly in both private and public modes."""
+    if (
+        not (REPO_ROOT / ".env").exists()
+        or not (REPO_ROOT / "supabase" / "docker" / "docker-compose.yml").exists()
+    ):
+        pytest.skip("Requires local .env and cloned supabase/docker checkout.")
+
+    compose_cmd = start_services.get_compose_cmd()
+    probe = subprocess.run(
+        [*compose_cmd, "version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=15,
+    )
+    if probe.returncode != 0:
+        pytest.skip("Docker Compose CLI unavailable.")
+
+    private_res = subprocess.run(
+        [
+            *compose_cmd,
+            "-p",
+            "localai",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.override.private.yml",
+            "--profile",
+            "gpu-nvidia",
+            "config",
+            "--format",
+            "json",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=30,
+    )
+    assert private_res.returncode == 0, private_res.stderr
+    private_data = json.loads(private_res.stdout)
+    for service_name, service_cfg in private_data["services"].items():
+        for port in service_cfg.get("ports") or []:
+            assert port.get("host_ip") == "127.0.0.1", (
+                f"Service '{service_name}' exposes non-loopback port in private mode: {port}"
+            )
+
+    public_res = subprocess.run(
+        [
+            *compose_cmd,
+            "-p",
+            "localai",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.override.public.yml",
+            "--profile",
+            "gpu-nvidia",
+            "config",
+            "--format",
+            "json",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=30,
+    )
+    assert public_res.returncode == 0, public_res.stderr
+    public_data = json.loads(public_res.stdout)
+    exposed_public = {
+        name: cfg["ports"] for name, cfg in public_data["services"].items() if cfg.get("ports")
+    }
+    assert set(exposed_public.keys()) == {"caddy"}

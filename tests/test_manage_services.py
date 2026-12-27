@@ -96,7 +96,7 @@ def _default_containers(
 
 def test_redis_and_core_services_are_excluded() -> None:
     """Shared infrastructure containers must never appear in managed groups."""
-    for excluded in ("redis", "caddy", "db"):
+    for excluded in ("redis", "caddy", "db", "bifrost"):
         assert excluded not in manage_services.ALLOWED_CONTAINERS
         with pytest.raises(manage_services.ControlError):
             manage_services._validate_container_allowed(excluded)
