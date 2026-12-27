@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 
 def run_command(cmd, cwd=None, check=True):
@@ -101,80 +102,6 @@ def validate_env_file(environment="private"):
         )
         sys.exit(1)
 
-    litellm_master_key = env.get("LITELLM_MASTER_KEY", "")
-    if (
-        not litellm_master_key
-        or not litellm_master_key.startswith("sk-")
-        or "change-me" in litellm_master_key.lower()
-    ):
-        print(
-            "Error: LITELLM_MASTER_KEY in .env must be set, start with 'sk-', and not use a placeholder value.\n"
-            "Generate one with: python -c \"import secrets; print('sk-' + secrets.token_hex(32))\""
-        )
-        sys.exit(1)
-
-    litellm_salt_key = env.get("LITELLM_SALT_KEY", "")
-    if (
-        not litellm_salt_key
-        or len(litellm_salt_key) < 32
-        or "change-me" in litellm_salt_key.lower()
-    ):
-        print(
-            "Error: LITELLM_SALT_KEY in .env must be set, at least 32 characters long, and not use a placeholder value.\n"
-            "Generate one with: python -c \"import secrets; print('sk-' + secrets.token_hex(32))\""
-        )
-        sys.exit(1)
-
-    litellm_db_password = env.get("LITELLM_DB_PASSWORD", "")
-    if not litellm_db_password or "change-me" in litellm_db_password.lower():
-        print("Error: LITELLM_DB_PASSWORD in .env must be set and not use a placeholder value.")
-        sys.exit(1)
-    litellm_bad_chars = [c for c in "@%:/" if c in litellm_db_password]
-    if litellm_bad_chars:
-        print(
-            f"Error: LITELLM_DB_PASSWORD in .env contains unsupported URI characters ({', '.join(litellm_bad_chars)}). "
-            "Remove @, %, :, and / to avoid breaking LiteLLM DATABASE_URL parsing."
-        )
-        sys.exit(1)
-
-    litellm_master_key = env.get("LITELLM_MASTER_KEY", "")
-    if (
-        not litellm_master_key
-        or not litellm_master_key.startswith("sk-")
-        or "change-me" in litellm_master_key.lower()
-    ):
-        print(
-            "Error: LITELLM_MASTER_KEY in .env must be set, start with 'sk-', and not use a placeholder value.\n"
-            'Generate one with: python -c "import secrets; print(\'sk-\' + secrets.token_hex(32))"'
-        )
-        sys.exit(1)
-
-    litellm_salt_key = env.get("LITELLM_SALT_KEY", "")
-    if (
-        not litellm_salt_key
-        or len(litellm_salt_key) < 32
-        or "change-me" in litellm_salt_key.lower()
-    ):
-        print(
-            "Error: LITELLM_SALT_KEY in .env must be set, at least 32 characters long, and not use a placeholder value.\n"
-            'Generate one with: python -c "import secrets; print(\'sk-\' + secrets.token_hex(32))"'
-        )
-        sys.exit(1)
-
-    litellm_db_password = env.get("LITELLM_DB_PASSWORD", "")
-    if not litellm_db_password or "change-me" in litellm_db_password.lower():
-        print(
-            "Error: LITELLM_DB_PASSWORD in .env must be set and not use a placeholder value."
-        )
-        sys.exit(1)
-    litellm_bad_chars = [c for c in "@%:/" if c in litellm_db_password]
-    if litellm_bad_chars:
-        print(
-            f"Error: LITELLM_DB_PASSWORD in .env contains unsupported URI characters ({', '.join(litellm_bad_chars)}). "
-            "Remove @, %, :, and / to avoid breaking LiteLLM DATABASE_URL parsing."
-        )
-        sys.exit(1)
-
     if environment == "public":
         if env.get("LANGFLOW_AUTO_LOGIN", "true").lower() != "false":
             print(
@@ -187,22 +114,6 @@ def validate_env_file(environment="private"):
                 "Warning: NEXTAUTH_URL in .env still points to localhost; "
                 "set it to your public Langfuse URL (e.g., https://langfuse.yourdomain.com) for --environment public."
             )
-        litellm_host = env.get("LITELLM_HOSTNAME", "").strip()
-        litellm_ui_password = env.get("LITELLM_UI_PASSWORD", "").strip()
-        if litellm_host and (not litellm_ui_password or "change-me" in litellm_ui_password.lower()):
-            print(
-                "Warning: LITELLM_HOSTNAME is set in .env, but LITELLM_UI_PASSWORD is missing or still uses a placeholder; "
-                "set a strong LITELLM_UI_PASSWORD before exposing LiteLLM publicly."
-            )
-        litellm_host = env.get("LITELLM_HOSTNAME", "").strip()
-        litellm_ui_password = env.get("LITELLM_UI_PASSWORD", "").strip()
-        if litellm_host and (
-            not litellm_ui_password or "change-me" in litellm_ui_password.lower()
-        ):
-            print(
-                "Warning: LITELLM_HOSTNAME is set in .env, but LITELLM_UI_PASSWORD is missing or still uses a placeholder; "
-                "set a strong LITELLM_UI_PASSWORD before exposing LiteLLM publicly."
-            )
         hostnames_set = any(
             env.get(k)
             for k in (
@@ -213,7 +124,7 @@ def validate_env_file(environment="private"):
                 "SUPABASE_HOSTNAME",
                 "LANGFUSE_HOSTNAME",
                 "NEO4J_HOSTNAME",
-                "LITELLM_HOSTNAME",
+                "BIFROST_HOSTNAME",
             )
         )
         email = env.get("LETSENCRYPT_EMAIL", "internal")
@@ -271,7 +182,6 @@ def fix_windows_line_endings():
 
     targets = [
         os.path.join("supabase", "docker", "volumes", "pooler", "pooler.exs"),
-        os.path.join("litellm", "init-db.sh"),
     ]
     for target_path in targets:
         if not os.path.exists(target_path):

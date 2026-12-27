@@ -1,111 +1,65 @@
-# Flow 2 — Dashboard Loading & Status Probing (`dashboard/`)
+# Flow 4 — Dashboard Loading & Probes (`dashboard/`)
 
-Archetype strategy: **Static Frontend Application** — trace from initial DOM load and visible cards backward to `/config.json`, `SERVICE_GROUPS`, and `no-cors` probe fetches. Diagram: embedded below.
+Archetype strategy: **Static Frontend** (page boot → config & control fetch → state resolution → DOM render & user probes). Diagram embedded below.
 
 ```mermaid
-sequenceDiagram
-    participant Browser
-    participant Caddy as Caddy (/srv/dashboard & /config.json)
-    participant JS as dashboard/app.js
-    participant Svc as Service Endpoints (localhost or https://)
-
-    Browser->>Caddy: GET / (or open dashboard/index.html via file://)
-    Caddy-->>Browser: index.html + styles.css + app.js
-    Browser->>JS: init()
-    JS->>JS: renderReferenceList(QUICK_COMMANDS, INTERNAL_DNS_ITEMS)
-    JS->>JS: bind listeners (mode-local, mode-online, check-status-btn, service-filter)
-    JS->>JS: loadConfig()
-    alt protocol == "file:"
-        JS->>JS: state.config = {}, configSource = "file:// (offline fallback)"
-    else HTTP/HTTPS
-        JS->>Caddy: fetch("/config.json", cache:"no-store", timeout 1500ms)
-        alt 200 OK JSON object
-            Caddy-->>JS: 9 hostname keys from .env
-            JS->>JS: state.config = data, configSource = "Caddy /config.json"
-        else non-2xx / abort / error
-            JS->>JS: fallback configSource ("default (no /config.json)" or "offline fallback")
-        end
-    end
-    JS->>JS: state.mode = hasAnyPublicConfig || isBrowserOnPublicHost ? "online" : "local"
-    opt state.mode == "local" and HTTP/HTTPS
-        JS->>Caddy: GET /api/control/status (timeout 2500ms)
-        alt 200 OK JSON (private mode)
-            Caddy-->>JS: optional groups snapshot (desired, status, in_sync)
-            JS->>JS: show #optional-controls & apply group badges to cards
-        else absent / error (public mode)
-            JS->>JS: hide #optional-controls
-        end
-    end
-    JS->>JS: updateHeaderState() & renderOptionalControls() & renderServices()
-    opt User clicks "Check Status"
-        JS->>Svc: Promise.all(probeUrl(target.probeUrl, 2200ms), mode:"no-cors")
-        Svc-->>JS: opaque response (true) or network error/abort (false)
-        JS->>JS: update summary & re-render status chips
-    end
+flowchart LR
+  LOAD["Browser loads dashboard/index.html + app.js"] --> REF["Render QUICK_COMMANDS & INTERNAL_DNS_ITEMS"]
+  LOAD --> CFG{"protocol === file:?"}
+  CFG -->|"Yes"| OFFLINE["config={} · mode=local · controlAvailable=false"]
+  CFG -->|"No"| FETCH_CFG["GET /config.json (1500ms timeout)"]
+  FETCH_CFG --> MODE{"Public hostname in config or window.location?"}
+  MODE -->|"Online"| RENDER["updateHeaderState() · renderOptionalControls() · renderServices()"]
+  MODE -->|"Local"| CTRL["GET /api/control/status (2500ms timeout)"]
+  CTRL --> RENDER
+  RENDER -->|"Click Check Status"| PROBE["Parallel no-cors fetch (2200ms) → Reachable / Unreachable"]
+  RENDER -->|"Click Start/Stop/Sync"| POST["POST /api/control/* (120000ms) → update state & toast"]
 ```
 
 ## Trigger
 
-- Opening `http://localhost:8090` (private mode), `https://<DASHBOARD_HOSTNAME>` (public mode), or `dashboard/index.html` directly via `file://` (`dashboard/index.html:95-100`).
-- Subsequent user interactions: clicking `#mode-local` / `#mode-online` (`dashboard/app.js:685-690`), clicking `#check-status-btn` (`dashboard/app.js:691-693`), typing in `#service-filter` (`dashboard/app.js:694-697`), or clicking a Quick Reference `Copy` button (`dashboard/app.js:588-589`).
+- Browser navigates to `http://localhost:8090` (private), `https://<DASHBOARD_HOSTNAME>` (public), or opens `dashboard/index.html` directly via `file://`.
+- User clicks **Local/Online**, **Check Status**, **Filter**, **Copy**, or Optional Services buttons (`dashboard/app.js:968-1018`).
 
-## Path — [CONFIRMED unless labelled]
+## Path — CONFIRMED unless labelled
 
-1. Browser loads `dashboard/index.html:1-100`, stylesheet `dashboard/styles.css` (656 lines), and executes `dashboard/app.js:1-708` (IIFE, `"use strict"`). `init()` runs immediately at `dashboard/app.js:707`.
-2. `init()` (`dashboard/app.js:681-705`) renders two static reference lists via `renderReferenceList()` (`dashboard/app.js:566-596`): `QUICK_COMMANDS` (4 commands, `dashboard/app.js:145-163`) and `INTERNAL_DNS_ITEMS` (6 addresses, `dashboard/app.js:165-172`).
-3. `loadConfig()` (`dashboard/app.js:245-275`):
-   - Short-circuits on `window.location.protocol === "file:"` with `state.config = {}` and `state.configSource = "file:// (offline fallback)"`.
-   - Otherwise fetches `"/config.json"` with `cache: "no-store"` and an `AbortController` timeout of `1500` ms (`dashboard/app.js:252-258`).
-   - Non-OK responses set `"default (no /config.json)"`; thrown/aborted requests set `"offline fallback"`. Valid JSON objects set `state.config = data` and `"Caddy /config.json"`.
-4. Mode auto-detection (`dashboard/app.js:700-701`): sets `state.mode = "online"` if either `hasAnyPublicConfig(state.config)` (`dashboard/app.js:241-243`, checks the 9 `PUBLIC_CONFIG_KEYS` via `isRealPublicHostname()`, rejecting empty strings, strings starting with `":"`, unsubstituted `"{$..."`, and `localhost`/`127.0.0.1`/`::1`) **or** `isBrowserOnPublicHost()` (`dashboard/app.js:226-239`) returns `true`. Otherwise `"local"`.
-5. `updateHeaderState()` (`dashboard/app.js:343-366`) updates active button classes, `aria-pressed`, `#env-badge` (`"Online (Public)"` vs `"Local (Private)"`), and `#config-source-badge`.
-6. `renderServices()` (`dashboard/app.js:368-522`) filters the 3 `SERVICE_GROUPS` (`AI & Agents`: 4, `Data & Search`: 4, `Observability & Storage`: 2 — 10 cards total, `dashboard/app.js:24-143`) by `name`, `description`, `internalDns`, or group `title`.
-7. For each visible service, `resolveServiceTarget(service)` (`dashboard/app.js:277-319`) computes `{ url, probeUrl, displayUrl, disabled, note, badgeOverride }`:
-   - In `local` mode: returns `service.localUrl` and `service.probeUrl || service.localUrl` (note: `qdrant` probes `/healthz`, `minio` probes `http://localhost:9010/minio/health/live` while linking to `:9011`, `dashboard/app.js:84-86,132-134`).
-   - In `online` mode: services with `localOnly: true` (`qdrant`, `minio`) render as disabled `<article>` with `"local-only"`. Services with a valid `state.config[configKey]` render as `<a target="_blank" rel="noopener noreferrer">` with `normalizePublicUrl()`. `ollama` and `searxng` add a note reminding that their Caddyfile blocks are commented by default (`dashboard/app.js:58,108,299-301`).
-8. Clicking **Check Status** runs `checkAllStatuses()` (`dashboard/app.js:615-666`): guards against concurrent runs via `state.checking`, sets all enabled targets to `"checking"`, and runs `Promise.all` over `probeUrl(target.probeUrl, 2200)` (`dashboard/app.js:598-613`). `probeUrl` performs `fetch(url, { mode: "no-cors", cache: "no-store", signal })` and returns `true` whenever `fetch` resolves (ignoring HTTP status codes).
-9. Clicking **Copy** runs `copyText()` (`dashboard/app.js:535-564`): uses `navigator.clipboard.writeText` when `window.isSecureContext` is true, otherwise creates a hidden `<textarea>` and calls `document.execCommand("copy")`, then shows `#toast` for `2000` ms (`dashboard/app.js:524-533`).
-10. Switching mode via `setMode()` (`dashboard/app.js:668-679`) clears `state.statuses`, resets `#reachability-summary`, and re-renders.
+1. `init()` (`dashboard/app.js:968-1018`) renders static `QUICK_COMMANDS` (`160-198`) and `INTERNAL_DNS_ITEMS` (`200-208`, including `http://bifrost:4000/v1`) and binds event listeners.
+2. `loadConfig()` (`286-316`) skips fetch on `file://`; otherwise calls `GET /config.json` (`cache: "no-store"`, `1500ms` abort timeout).
+3. Mode auto-detection (`1007-1008`): sets `state.mode = "online"` if `hasAnyPublicConfig(state.config)` (`PUBLIC_CONFIG_KEYS` at `210-221`, checking non-loopback, non-`:port`, non-`{$...}`) or `isBrowserOnPublicHost()`; else `"local"`.
+4. If `state.mode === "local"`, `loadOptionalControlStatus()` (`878-912`) fetches `GET /api/control/status` (`2500ms` timeout). On HTTP 200 with `data.groups`, sets `state.controlAvailable = true` and maps group statuses (`running→online`, `stopped→stopped`, `partial→partial`, `missing→missing`) onto service cards via `applyControlStateToServiceStatuses()` (`722-744`).
+5. `renderOptionalControls()` (`757-875`) displays the Optional Services panel **only** when `controlAvailable && controlState && mode === "local"`.
+6. `renderServices()` (`432-569`) renders 11 services across 3 groups (`AI & Agents`: Open WebUI, n8n, Langflow, Ollama API, Bifrost AI Gateway; `Data & Search`: Supabase Studio, Qdrant, Neo4j, SearXNG; `Observability & Storage`: Langfuse, MinIO), resolving Local vs. Online URLs in `resolveServiceTarget()` (`318-373`). Local-only services (`qdrant`, `minio`) and unset hostnames render disabled in Online mode.
+7. **On-demand reachability** (`checkAllStatuses()`, `668-720`): fires parallel `fetch(url, { mode: "no-cors", cache: "no-store" })` (`probeUrl()`, `651-666`, `2200ms` timeout) using `probeUrl` (e.g. `http://localhost:4000/health` for Bifrost, `http://localhost:6333/healthz` for Qdrant, `http://localhost:9010/minio/health/live` for MinIO) or `probePath` (`n8n` `/healthz`).
+8. **Control mutations** (`runControlAction()`, `914-953`): sends `POST /api/control/*` with a `120000ms` timeout, locks all control buttons while `state.controlBusy` is true, updates `state.controlState`, re-renders, and shows a `2000ms` toast (`571-580`).
 
 ## Data touched
 
-| Value | Where it is stored | Which flow writes it |
+| Value | Where stored | Written by |
 | :--- | :--- | :--- |
-| Hostname config JSON (9 keys) | Caddy `/config.json` response -> in-memory `state.config` | `.env` -> Caddy (`Caddyfile:8-12`) -> `loadConfig()` (`dashboard/app.js:245-275`) |
-| Static catalog of 10 services | Hardcoded `SERVICE_GROUPS` (`dashboard/app.js:24-143`) | Source code |
-| Quick commands & internal DNS | Hardcoded `QUICK_COMMANDS`, `INTERNAL_DNS_ITEMS` (`dashboard/app.js:145-172`) | Source code |
-| UI state (`mode`, `filter`, `statuses`, `checking`) | In-memory `state` object (`dashboard/app.js:186-193`) | `init()`, `setMode()`, `checkAllStatuses()`, filter listener |
-| Toast timer handle | Module-level `toastTimer` (`dashboard/app.js:195`) | `showToast()` (`dashboard/app.js:524-533`) |
+| UI `state` (`mode`, `config`, `filter`, `statuses`, `controlState`, `controlBusy`) | In-memory JS object (`dashboard/app.js:234-245`) | `loadConfig()`, `loadOptionalControlStatus()`, `checkAllStatuses()`, `runControlAction()`, `setMode()` |
+| Rendered DOM cards & badges | Browser DOM (`dashboard/index.html`) | `renderServices()`, `renderOptionalControls()`, `updateHeaderState()` |
 
-## Failure modes — [CONFIRMED from code, not observed]
+## Failure modes — CONFIRMED from code, not observed
 
 | Failure | What the code does | What the user sees |
 | :--- | :--- | :--- |
-| Opened via `file://` | Skips `fetch("/config.json")` (`dashboard/app.js:246-250`) | Badge shows `Config: file:// (offline fallback)`; local URLs used |
-| `/config.json` > 1500 ms or network error | `AbortController` aborts; catch swallows error (`dashboard/app.js:252-274`) | Badge shows `Config: offline fallback`; silent fallback to `local` (unless on public host) |
-| `/config.json` returns non-2xx | Leaves `state.config = {}` (`dashboard/app.js:260-264`) | Badge shows `Config: default (no /config.json)` |
-| Service returns HTTP 404/500/502 on probe | `fetch(..., { mode: "no-cors" })` resolves with opaque response -> returns `true` (`dashboard/app.js:602-607`) | **False positive**: service chip shows green `"Reachable"` |
-| Service unreachable or > 2200 ms on probe | Catch swallows error -> returns `false` (`dashboard/app.js:608-610`) | Chip shows `"Unreachable"` (no error reason shown) |
-| Concurrent Click on Check Status | Early return if `state.checking` is `true` (`dashboard/app.js:616-618`) | Button disabled & spinning; click ignored |
-| `Check Status` in Online mode with no configured hosts | Early return (`dashboard/app.js:633-636`) | `"No exposed endpoints to check in current mode."` |
-| `navigator.clipboard` fails / non-HTTPS context | Falls back to hidden `<textarea>` + `document.execCommand("copy")` (`dashboard/app.js:535-564`) | Toast `"Copied to clipboard"` or `"Copy failed — select manually"` |
-| Empty filter match | Renders `.empty-state` div (`dashboard/app.js:516-521`) | `'No services match "<query>".'` |
+| `/config.json` fails, non-200, or exceeds `1500ms` | Caught (`318-320`); sets `config={}`, `configSource="offline fallback"` | Falls back silently to Local URLs |
+| `/api/control/status` returns 404/error or exceeds `2500ms` (e.g. public mode) | Caught (`906-908`); `controlAvailable=false` | Optional Services panel stays `hidden` |
+| `POST /api/control/*` fails or exceeds `120s` | Caught (`932-944`); unlocks buttons in `finally` | Toast shows API error or `"Control request failed or timed out"` |
+| `no-cors` probe returns HTTP 4xx/5xx | `fetch` still resolves opaque response (`648-653`) | Marked `Reachable` (cannot distinguish HTTP 500 from 200) |
+| Clipboard API unavailable (insecure origin / `file://`) | Falls back to hidden `<textarea>` + `execCommand("copy")` (`593-610`) | Toast `"Copied to clipboard"` or `"Copy failed"` |
 
 ## What is NOT in this flow
 
-- **No authentication**: Dashboard and `/config.json` are unauthenticated.
-- **No persistence**: Mode choice and filter string are not saved to `localStorage` or URL query params.
-- **No auto-polling**: Status checks only run when the user explicitly clicks **Check Status**.
-- **No deep health checks**: `dashboard/app.js` never parses JSON from `/healthz` or checks Postgres/Redis/ClickHouse directly.
-- **No `caddy` / `postgres` / `clickhouse` / `redis` cards**: Only 10 user-facing services are listed in `SERVICE_GROUPS`.
-- **Optional control buttons in public mode or `file://`**: `#optional-controls` renders only when `GET /api/control/status` returns 200 OK in `local` mode (deployed exclusively by `docker-compose.override.private.yml`). See [Flow 4](./optional-services-control.md).
+- Does **not** persist `state.mode` or filter text to `localStorage` or URL params (resets on reload).
+- Does **not** poll container status automatically (manual **Check Status** or **Sync** only).
+- Does **not** read `/state/services-state.json` directly (even though `Caddyfile:14-18` exposes `/state/*`); it always reads `/api/control/status`.
 
-## Observations — [INFERRED, not verified at runtime]
+## Observations — INFERRED, not verified at runtime
 
-- **False-positive probes via `no-cors`**: Because Caddy/Kong/reverse proxies return HTTP 401/403/502 responses without throwing a network error, `mode: "no-cors"` (`dashboard/app.js:603`) marks a crashed backend behind a live Caddy proxy as `"Reachable"`.
-- **Minor XSS hardening note**: `renderServices()` safely uses `textContent` for user filter echo and service fields (`dashboard/app.js:519`), using `innerHTML` only for hardcoded `ICONS` SVG strings (`dashboard/app.js:441`).
-- **Stale comment/env doc**: `.env.example:19` says the dashboard defaults to port `80`, whereas `dashboard/app.js` and `README.md:53` target `http://localhost:8090`.
+- Service catalog in `dashboard/app.js:26-158` is hardcoded; adding/renaming a service in `docker-compose.yml` requires matching updates in `app.js` and `Caddyfile`.
+- `dashboard/index.html:79` footer note still says "Shared `redis` stays running for SearXNG and n8n", although `n8n` does not configure Redis.
 
 ## Where the trace stops
 
-The trace stops at outbound browser `fetch` calls to `/config.json` (handled by Caddy, see Flow 3) and to each service's `probeUrl` (opaque responses prevent reading headers, status codes, or bodies inside browser JS).
+Stops at browser `fetch()` boundaries (`/config.json`, `/api/control/*`, and opaque `no-cors` service probes).

@@ -1,133 +1,104 @@
 # Dependency Graph
 
-This diagram groups files by repository directory and shows configuration, bootstrap, and runtime couplings. Dashed grey nodes are present on disk but not wired into the running stack.
+Grouped by repository directory. Dashed grey nodes exist locally (gitignored) but are not wired into runtime execution.
 
 ```mermaid
 flowchart LR
-    subgraph Root["Root Configuration & Entrypoints"]
-        EnvEx[".env.example"]
-        Env[".env"]
-        StartPy["start_services.py"]
-        ManagePy["manage_services.py"]
-        ManageLitellmPy["manage_litellm.py"]
-        Compose["docker-compose.yml"]
-        PrivOv["docker-compose.override.private.yml"]
-        PubOv["docker-compose.override.public.yml"]
-        PubSupaOv["docker-compose.override.public.supabase.yml"]
-        Caddyfile["Caddyfile"]
-    end
+  classDef unwired stroke-dasharray: 5 5,stroke:#999,color:#999;
 
-    subgraph SupaDir["supabase/ (sparse-cloned)"]
-        SupaEnv["supabase/docker/.env"]
-        SupaCompose["supabase/docker/docker-compose.yml"]
-        SupaEnvEx["supabase/docker/.env.example"]
-        Pooler["supabase/docker/volumes/pooler/pooler.exs"]
-    end
+  subgraph ROOT["/ (root)"]
+    START["start_services.py"]
+    MGR["manage_services.py"]
+    DC["docker-compose.yml"]
+    DC_PRIV["docker-compose.override.private.yml"]
+    DC_PUB["docker-compose.override.public.yml"]
+    DC_SUPA["docker-compose.override.public.supabase.yml"]
+    CADDY["Caddyfile"]
+    ENV[".env (.env.example)"]
+  end
 
-    subgraph SearxDir["searxng/"]
-        SearxBase["searxng/settings-base.yml"]
-        SearxLive["searxng/settings.yml"]
-        SearxUwsgi["searxng/uwsgi.ini (absent)"]
-    end
+  subgraph BIFROST["bifrost/"]
+    BF_CFG["config.json"]
+    BF_DATA["datasheet.json · model-parameters.json (gitignored)"]
+  end
 
-    subgraph DashDir["dashboard/"]
-        DashHTML["dashboard/index.html"]
-        DashJS["dashboard/app.js"]
-        DashCSS["dashboard/styles.css"]
-        DashState["dashboard/state/services-state.json (gitignored)"]
-    end
+  subgraph CADDY_ADDON["caddy-addon/"]
+    PRIV_CTRL["private-control.caddy"]
+    CTRL_STUB["dashboard-api/control.conf"]
+  end
 
-    subgraph AddonDir["caddy-addon/"]
-        AddonKeep["caddy-addon/.gitkeep"]
-        DashApiKeep["caddy-addon/dashboard-api/.gitkeep"]
-        PrivCtrlCaddy["caddy-addon/private-control.caddy"]
-    end
+  subgraph DASH["dashboard/"]
+    D_HTML["index.html"]
+    D_JS["app.js"]
+    D_CSS["styles.css"]
+    D_STATE["state/services-state.json (gitignored)"]
+  end
 
-    subgraph LitellmDir["litellm/"]
-        LitellmCfg["litellm/config.yaml"]
-        LitellmInit["litellm/init-db.sh"]
-        LitellmBackups["litellm/backups/ (gitignored)"]
-        LitellmExports["litellm/exports/ (gitignored)"]
-    end
+  subgraph LANGFUSE["langfuse/clickhouse/"]
+    CH_XML["config.d/*.xml · users.d/low-memory-profile.xml"]
+  end
 
-    subgraph LangfuseDir["langfuse/clickhouse/"]
-        CHLowMem["config.d/low-memory.xml"]
-        CHDisableLogs["config.d/disable-logs.xml"]
-        CHUserProfile["users.d/low-memory-profile.xml"]
-    end
+  subgraph SEARX["searxng/"]
+    SX_BASE["settings-base.yml"]
+    SX_GEN["settings.yml (generated)"]
+  end
 
-    subgraph TestsDir["tests/"]
-        ManageTests["tests/test_manage_services.py"]
-        LitellmTests["tests/test_litellm_integration.py"]
-        LangfuseV4Tests["tests/test_langfuse_v4_config.py"]
-    end
+  subgraph SUPA["supabase/docker/ (gitignored clone)"]
+    SUPA_DC["docker-compose.yml"]
+    SUPA_ENV[".env (copied from root)"]
+  end
 
-    subgraph ArchiveDir["archive/ (unwired)"]
-        ArchPipe["archive/n8n_pipe.py"]
-        ArchWF["archive/n8n/backup/workflows/*.json"]
-        ArchTools["archive/n8n-tool-workflows/*.json"]
-    end
+  subgraph TESTS["tests/"]
+    T_MGR["test_manage_services.py"]
+  end
 
-    classDef unwired stroke-dasharray: 5 5,stroke:#999,color:#999;
-    class ArchPipe,ArchWF,ArchTools,AddonKeep,SearxUwsgi unwired;
+  subgraph ARCHIVE["archive/ (gitignored)"]
+    ARC_WF["n8n/backup/workflows/* · n8n-tool-workflows/*"]
+    ARC_PIPE["n8n_pipe.py"]
+  end
 
-    EnvEx -.->|"manual copy"| Env
-    Env -->|"validated by"| StartPy
-    Env -->|"copied to"| SupaEnv
-    SupaEnvEx -.->|"diff warning only"| StartPy
-    Pooler -.->|"CRLF->LF on Windows"| StartPy
+  START --> ENV
+  START -->|"copies .env"| SUPA_ENV
+  START -->|"sparse-clones"| SUPA_DC
+  START -->|"copies & replaces secret"| SX_BASE
+  START --> SX_GEN
+  START -->|"mutates cap_drop on first run"| DC
+  START --> DC_PRIV
+  START --> DC_PUB
+  START --> DC_SUPA
+  START -.->|"subprocess sync (30s timeout)"| MGR
 
-    StartPy -->|"include / compose -f"| Compose
-    StartPy -->|"compose -f (stage 1)"| SupaCompose
-    StartPy -->|"--environment private"| PrivOv
-    StartPy -->|"--environment public"| PubOv
-    StartPy -->|"--environment public"| PubSupaOv
-    StartPy -->|"toggles cap_drop via regex"| Compose
-    StartPy -->|"generates / replaces secret"| SearxLive
+  DC -->|"include"| SUPA_DC
+  DC --> CADDY
+  DC --> BF_CFG
+  DC -.->|"mounts ./bifrost:/app/bifrost:ro"| BF_DATA
+  DC --> CH_XML
+  DC --> SX_GEN
+  DC --> D_HTML
 
-    Compose -->|"include: (line 1-2)"| SupaCompose
-    PrivOv --> Compose
-    PubOv --> Compose
-    PubSupaOv --> SupaCompose
+  DC_PRIV --> MGR
+  DC_PRIV --> PRIV_CTRL
+  DC_PRIV --> D_STATE
 
-    SearxBase -->|"copied if missing"| SearxLive
-    SearxUwsgi -.->|"gates cap_drop toggle"| StartPy
+  CADDY --> CTRL_STUB
+  CADDY --> D_HTML
+  PRIV_CTRL -.->|"bind-mounts over stub in private mode"| CTRL_STUB
 
-    Caddyfile -->|"serves /srv/dashboard"| DashHTML
-    DashHTML --> DashCSS
-    DashHTML --> DashJS
-    Caddyfile -->|"GET /config.json & /state/*"| DashJS
-    AddonKeep -.->|"glob import /etc/caddy/addons/*.conf"| Caddyfile
-    DashApiKeep -.->|"glob import /etc/caddy/addons/dashboard-api/*.conf"| Caddyfile
-    PrivCtrlCaddy -->|"mounted in private override only"| Caddyfile
-    PrivCtrlCaddy -->|"reverse_proxy /api/control/*"| ManagePy
-    StartPy -.->|"read-only sync post-boot"| ManagePy
-    ManagePy <-->|"atomic rw"| DashState
-    PrivOv -->|"adds docker-socket-proxy & stack-control"| ManagePy
-    ManageTests --> ManagePy
-    ManageTests --> StartPy
-    LitellmInit -.->|"CRLF->LF on Windows"| StartPy
-    LitellmCfg -->|"mounted ro"| Compose
-    LitellmInit -->|"mounted ro"| Compose
-    ManageLitellmPy -->|"pg_dump / restore"| LitellmBackups
-    ManageLitellmPy -->|"export-keys"| LitellmExports
-    LitellmTests --> ManageLitellmPy
-    LitellmTests --> ManagePy
-    LitellmTests --> StartPy
-    CHLowMem -->|"mounted ro"| Compose
-    CHDisableLogs -->|"mounted ro"| Compose
-    CHUserProfile -->|"mounted ro"| Compose
-    LangfuseV4Tests --> Compose
-    LangfuseV4Tests --> ManagePy
+  MGR --> D_STATE
+  D_HTML --> D_JS
+  D_HTML --> D_CSS
+  D_JS -.->|"GET /config.json · /api/control/*"| CADDY
+
+  T_MGR --> MGR
+  T_MGR --> START
+
+  class ARC_WF,ARC_PIPE unwired;
 ```
 
-## Important Couplings & Suspicious Relationships
+## Key couplings (CONFIRMED)
 
-1. **Duplicate public override files (`docker-compose.override.public.yml:1-9`, `docker-compose.override.public.supabase.yml:1-9`)**: Byte-for-byte identical, resetting `ports: !reset null` on `analytics`, `kong`, and `supavisor`. Because `docker-compose.yml:1-2` already uses `include: - ./supabase/docker/docker-compose.yml`, any edit to one override must be mirrored in the other.
-2. **Self-mutating YAML coupling (`start_services.py:364-442`)**: `start_services.py` edits `docker-compose.yml` in place with indentation-sensitive regexes (`^    cap_drop:\r?\n      - ALL`). Reformatting `docker-compose.yml` around `searxng:` silently breaks the toggle.
-3. **Shared `.env` broadcast (`start_services.py:228-241`)**: Root `.env` is unconditionally copied over `supabase/docker/.env` on every non-`--check` run, overwriting any manual edits made inside `supabase/docker/.env`.
-4. **Shared Redis (`searxng/settings-base.yml:10-11`, `docker-compose.yml:240-242`)**: Both Langfuse and SearXNG use `redis://redis:6379/0` with empty `REDIS_AUTH`; enabling Redis auth requires updating both `.env` and `searxng/settings-base.yml` / `settings.yml`.
-5. **Hardcoded service DNS strings**: `Caddyfile`, `docker-compose.yml`, `searxng/settings-base.yml`, and `dashboard/app.js` all hardcode Docker Compose service names (`n8n`, `open-webui`, `langflow`, `langfuse-web`, `kong`, `neo4j`, `ollama`, `qdrant`, `minio`, `redis`, `db`, `postgres`).
-6. **Runtime config contract (`Caddyfile:11` <-> `dashboard/app.js`)**: Both files enumerate the exact same 10 keys (`dashboard`, `n8n`, `webui`, `langflow`, `langfuse`, `supabase`, `neo4j`, `ollama`, `searxng`, `litellm`). Adding a proxied service requires updating both plus `docker-compose.yml` and `.env.example`.
-7. **Unwired archive (`archive/`)**: `archive/n8n_pipe.py` and workflow JSONs are not mounted or referenced by `docker-compose.yml` or `start_services.py` (only mentioned in `README.md` as manual imports).
-8. **Private-only control coupling**: `caddy-addon/private-control.caddy` uses the `.caddy` extension so the global `import /etc/caddy/addons/*.conf` never loads it; it is bind-mounted as `control.conf` solely by `docker-compose.override.private.yml`.
+- **`docker-compose.yml` is the hub**: includes `supabase/docker/docker-compose.yml`, mounts `Caddyfile`, `bifrost/config.json`, `bifrost/`, `langfuse/clickhouse/*.xml`, `searxng/`, and `dashboard/`.
+- **State bridge**: `manage_services.py` writes `dashboard/state/services-state.json` atomically (`manage_services.py:423-436`); `start_services.py:515-539` invokes `manage_services.py sync --updated-by start_services` after boot.
+- **Self-mutating config**: `start_services.py:369-447` edits `docker-compose.yml` in place to comment/uncomment SearXNG's `cap_drop: - ALL` depending on `searxng/uwsgi.ini`.
+- **No circular dependencies**: All Python modules (`start_services.py`, `manage_services.py`) are stdlib-only and independent; `start_services.py` only shells out to `manage_services.py`.
+- **Unwired local files**: `archive/` (`n8n_pipe.py`, legacy workflows) is gitignored and never loaded automatically.

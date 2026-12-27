@@ -1,136 +1,124 @@
 # System Architecture
 
-MyHub (`localai`) runs as a single Docker Compose project (`-p localai`) merging `docker-compose.yml` with `./supabase/docker/docker-compose.yml` (`docker-compose.yml:1-2`).
+Follows the five-tier **Layer ordering schema** (Backend key files → Backend applications → Developer applications → Frontend applications → Frontend web apps / edge) grouped by deployment boundary.
 
 ```mermaid
-flowchart TD
-    User["User / Browser"]
-    GH(["GitHub: supabase/supabase"])
-    ACME(["Let's Encrypt / ZeroSSL"])
-    SearchExt(["Upstream Search Engines"])
+flowchart TB
+  subgraph T1["1. Backend Key Files (Host Repo)"]
+    START["start_services.py"]
+    MGR["manage_services.py"]
+    COMPOSE["docker-compose.yml + overrides"]
+    ENV[".env"]
+    CFG["Caddyfile · bifrost/config.json · langfuse/clickhouse/*.xml · searxng/settings-base.yml"]
+  end
 
-    subgraph Host["Host / Operator Boundary"]
-        CLI["start_services.py"]
-        ManageCLI["manage_services.py (CLI)"]
-        StateFile[("dashboard/state/services-state.json")]
-        EnvFile[(".env / supabase/docker/.env")]
-        SharedDir[("./shared -> /data/shared")]
-        CLI -.->|"validates & copies"| EnvFile
-        CLI -.->|"sparse-clone on first boot"| GH
-        CLI -.->|"read-only sync post-boot"| ManageCLI
-        ManageCLI <-->|"atomic rw"| StateFile
+  subgraph T2["2. Backend Applications (localai Network)"]
+    subgraph T2_DATA["Core Data, Storage & Inference"]
+      SUPA[("Supabase Stack: db + kong + auth/storage")]
+      OLLAMA["ollama (cpu / gpu-nvidia / gpu-amd)"]
+      REDIS[("redis (valkey:8-alpine)")]
+      QDRANT[("qdrant (optional)")]
+      NEO4J[("neo4j (optional)")]
+      LF_PG[("langfuse-postgres")]
+      LF_CH[("langfuse-clickhouse")]
+      LF_MINIO[("langfuse-minio")]
     end
-
-    subgraph Ingress["Reverse Proxy & Static UI Boundary"]
-        Caddy["Caddy (:80, :443, :8090 private)"]
-        Dash["dashboard/ (/srv/dashboard)"]
-        Addons["caddy-addon/*.conf"]
-        PrivCtrl["caddy-addon/private-control.caddy (private only)"]
-        StackCtrl["stack-control:8095 (private only)"]
-        SockProxy["docker-socket-proxy (control-internal)"]
-        Caddy --> Dash
-        Addons -.->|"import (empty .gitkeep)"| Caddy
-        PrivCtrl -->|"mounted in private override"| Caddy
-        Caddy -->|"/api/control/* (private only)"| StackCtrl
-        StackCtrl -->|"CONTAINERS/START/STOP"| SockProxy
-        StackCtrl <-->|"rw /state"| StateFile
-        Caddy -.->|"public TLS"| ACME
+    subgraph T2_GW["AI Gateway & Private Control Plane"]
+      BIFROST["bifrost (:4000) + SQLite bifrost_data"]
+      DSP["docker-socket-proxy (private · control-internal)"]
+      CTRL["stack-control (:8095 · private)"]
     end
+  end
 
-    subgraph Net["Docker Network: localai"]
-        direction TB
+  subgraph T3["3. Developer Applications"]
+    N8N["n8n (:5678)"]
+    LANGFLOW["langflow (:7860 · optional)"]
+    LF_WEB["langfuse-web (:3000 · optional)"]
+    LF_WRK["langfuse-worker (:3030 · optional)"]
+  end
 
-        subgraph AI["AI & Agent Runtimes"]
-            WebUI["Open WebUI :8080"]
-            LiteLLM["LiteLLM Proxy :4000"]
-            LiteLLMInit["litellm-db-init (oneshot)"]
-            N8N["n8n :5678 (NODES_EXCLUDE=[])"]
-            Langflow["Langflow :7860"]
-            LFSQLite[("SQLite langflow.db")]
-            Ollama["Ollama :11434 (cpu/gpu/rocm)"]
-            OllamaInit["ollama-pull-llama (init)"]
-            Langflow --> LFSQLite
-            OllamaInit -->|"polls & pulls gemma4:e2b, bge-m3"| Ollama
-            LiteLLMInit -->|"creates role litellm_app & schema"| SupaDB
-            LiteLLM -->|"wildcard ollama_chat/* & ollama/*"| Ollama
-            WebUI -->|"OPENAI_API_BASE_URL (Virtual Key)"| LiteLLM
-            WebUI --> Ollama
-            N8N --> Ollama
-            Langflow --> Ollama
-            N8N -.->|"bind mount"| SharedDir
-        end
+  subgraph T4["4. Frontend Applications"]
+    WEBUI["open-webui (:8080)"]
+    SEARXNG["searxng (:8080)"]
+  end
 
-        subgraph Data["Data & Search"]
-            Qdrant[("Qdrant :6333/:6334")]
-            Neo4j[("Neo4j :7474/:7687")]
-            SearXNG["SearXNG :8080"]
-            SearXNG --> SearchExt
-        end
+  subgraph T5["5. Frontend Web Apps (Edge)"]
+    CADDY["caddy (:80/:443, private :8090)"]
+    DASH["dashboard/ static files + /config.json"]
+  end
 
-        subgraph Supa["Supabase Stack (included)"]
-            Kong["Kong API Gateway :8000"]
-            SupaDB[("Supabase Postgres (db:5432)")]
-            Kong --> SupaDB
-        end
+  EXT_LLM(["External LLM Providers & Registries"])
+  USER(["Browser / API Client"])
 
-        subgraph Obs["Observability & Storage (Langfuse v4)"]
-            LFWeb["langfuse-web :3000"]
-            LFWorker["langfuse-worker :3030"]
-            LFPG[("Langfuse Postgres (postgres:5432)")]
-            ClickHouse[("ClickHouse 26.8 :8123/:9000")]
-            MinIO[("MinIO :9000/:9001")]
-            Redis[("Redis / Valkey :6379")]
-            LFWeb --> LFPG
-            LFWeb --> ClickHouse
-            LFWeb --> MinIO
-            LFWeb --> Redis
-            LFWorker --> LFPG
-            LFWorker --> ClickHouse
-            LFWorker --> MinIO
-            LFWorker --> Redis
-        end
-    end
+  START --> COMPOSE
+  COMPOSE --> SUPA
+  COMPOSE --> BIFROST
+  COMPOSE --> CADDY
+  MGR -.->|"CLI docker or HTTP proxy"| DSP
+  CTRL -->|"HTTP :2375 (control-internal)"| DSP
+  ENV -.-> COMPOSE
+  CFG -.-> BIFROST
+  CFG -.-> CADDY
 
-    classDef unwired stroke-dasharray: 5 5,stroke:#999,color:#999;
+  BIFROST -->|"http://ollama:11434"| OLLAMA
+  BIFROST -.->|"cloud providers"| EXT_LLM
+  BIFROST -.->|"OTel opt-in (enabled:false)"| LF_WEB
 
-    User -->|"HTTP/HTTPS"| Caddy
-    User -.->|"127.0.0.1 ports (private mode)"| AI
-    User -.->|"127.0.0.1 ports (private mode)"| Data
-    User -.->|"127.0.0.1 ports (private mode)"| Obs
+  N8N -->|"db:5432"| SUPA
+  N8N -.->|"optional HTTP"| OLLAMA
+  N8N -.->|"optional HTTP"| BIFROST
+  N8N -.->|"optional HTTP"| QDRANT
+  LANGFLOW -.->|"optional HTTP"| OLLAMA
+  LANGFLOW -.->|"optional HTTP"| BIFROST
+  LANGFLOW -.->|"opt-in tracing"| LF_WEB
+  LF_WEB --> LF_PG
+  LF_WEB --> LF_CH
+  LF_WEB --> LF_MINIO
+  LF_WEB --> REDIS
+  LF_WRK --> LF_PG
+  LF_WRK --> LF_CH
+  LF_WRK --> LF_MINIO
+  LF_WRK --> REDIS
 
-    Caddy --> WebUI
-    Caddy --> N8N
-    Caddy --> Langflow
-    Caddy --> Kong
-    Caddy --> Neo4j
-    Caddy --> LFWeb
-    Caddy -.->|"commented in Caddyfile"| Ollama
-    Caddy -.->|"commented in Caddyfile"| LiteLLM
-    Caddy -.->|"commented in Caddyfile"| SearXNG
-    class Addons unwired;
+  WEBUI -->|"OLLAMA_BASE_URL"| OLLAMA
+  WEBUI -.->|"manual UI connection"| BIFROST
+  SEARXNG -->|"DB /0"| REDIS
 
-    N8N --> SupaDB
-    LiteLLM -->|"litellm_app (?schema=litellm)"| SupaDB
-    LiteLLM -->|"exact cache (db=1)"| Redis
-    SearXNG --> Redis
+  CADDY --> DASH
+  CADDY -->|"private-control.caddy"| CTRL
+  CADDY --> N8N
+  CADDY --> WEBUI
+  CADDY --> LANGFLOW
+  CADDY --> LF_WEB
+  CADDY --> SUPA
+  CADDY --> NEO4J
+  CADDY -.->|"commented by default"| BIFROST
+  CADDY -.->|"commented by default"| OLLAMA
+  CADDY -.->|"commented by default"| SEARXNG
+  USER --> CADDY
 ```
 
-## Deployment & Exposure Boundaries
+## Private vs. Public deployment boundaries (CONFIRMED)
 
-| Boundary | Private Mode (`--environment private`, default) | Public Mode (`--environment public`) |
+| Dimension | `--environment private` (`docker-compose.override.private.yml`) | `--environment public` (`docker-compose.override.public.yml` + `.public.supabase.yml`) |
 | :--- | :--- | :--- |
-| **Main compose override** | `docker-compose.override.private.yml` binds 13 services (+ 3 Ollama profiles) to `127.0.0.1` and adds `docker-socket-proxy`, `stack-control`, and internal network `control-internal` | `docker-compose.override.public.yml` applies `ports: !reset null` to `analytics`, `kong`, `supavisor` (no control plane) |
-| **Supabase override** | None passed by `start_services.py` | `docker-compose.override.public.supabase.yml` (identical 9 lines) passed to `supabase/docker/docker-compose.yml` |
-| **Caddy host ports** | `80:80`, `443:443` (from base `docker-compose.yml:152-153`) + `127.0.0.1:${DASHBOARD_PORT:-8090}` | `80:80`, `443:443` only (no `8090` host binding) |
-| **Qdrant & MinIO** | Exposed on `127.0.0.1:6333,6334` and `127.0.0.1:9010,9011` | Local-only; never routed in `Caddyfile` (`dashboard/app.js:88-90,137-139`) |
-| **Ollama & SearXNG** | Exposed on `127.0.0.1:11434` and `127.0.0.1:8081` | Blocks commented out in `Caddyfile:41-44,58-115` because neither has built-in auth |
+| **Exposed host ports** | Loopback `127.0.0.1` for all services + `DASHBOARD_PORT` (`8090`), plus Supabase defaults (`0.0.0.0:8000,8443,5432,6543`) | Caddy `:80` and `:443` only; `analytics`, `kong`, `supavisor` ports reset via `!reset null` |
+| **Control plane** | `docker-socket-proxy` (`control-internal`) + `stack-control` (`RECONCILE_ON_START=true`) + `private-control.caddy` | Not deployed (`caddy-addon/dashboard-api/control.conf` remains empty placeholder) |
+| **Restart policies** | `neo4j`, `langfuse-web/worker`, `clickhouse`, `minio` overridden to `unless-stopped` so stopped optional groups stay stopped | Base `docker-compose.yml` (`restart: always` on Neo4j & Langfuse stack) |
 
-## Resource Limits & Startup Dependencies
+## Resource limits & healthchecks (CONFIRMED from `docker-compose.yml` & private override)
 
-- **Explicit memory/CPU limits (`docker-compose.yml`)**: `langflow` (`2.0` CPUs, `2G`), `open-webui` (`3G`), `litellm` (`1.0` CPU, `1G`), `neo4j` (`1G`, heap `256M–512M`, pagecache `256M`), `langfuse-worker` (`1.0` CPU, `1G`), `langfuse-web` (`1.0` CPU, `1G`), `clickhouse` (`1.0` CPU, `1536M` with `langfuse/clickhouse/` XML overrides), `postgres` (`0.50` CPU, `512M`), `minio` (`0.50` CPU, `256M`).
-- **Healthcheck-gated startup (`depends_on: condition: service_healthy`)**:
-  - `litellm-db-init` waits for `db`; `litellm` waits for `litellm-db-init` (`service_completed_successfully`) and `redis` (`service_healthy`, `docker-compose.yml:109-135`).
-  - `langfuse-web` and `langfuse-worker` wait for `postgres`, `minio`, `redis`, and `clickhouse`.
-  - `searxng` waits for `redis`.
-  - `ollama-pull-llama-*` only uses plain `depends_on` (not `service_healthy`) and polls `OLLAMA_HOST=ollama:11434 ollama list` every 2 s (`docker-compose.yml:59,432-445`).
-- **Capability hardening (`cap_drop: ALL`)**: Active on `caddy` (`+NET_BIND_SERVICE`, `docker-compose.yml:177-180`) and `redis` (`+SETGID, SETUID, DAC_OVERRIDE`, `docker-compose.yml:362-367`). On `searxng`, `cap_drop: ALL` is **currently commented out** (`docker-compose.yml:393-398`) pending creation of `searxng/uwsgi.ini`.
+| Service | CPU | Memory | Healthcheck |
+| :--- | :--- | :--- | :--- |
+| `open-webui` | — | `3G` | — |
+| `langflow` | `2.0` | `2G` | — |
+| `clickhouse` | `1.0` | `1536M` | `wget --spider -q http://127.0.0.1:8123/ping` (`5s` / `10` retries) |
+| `langfuse-web` / `worker` | `1.0` ea | `1G` ea | — (depends on healthy `postgres`, `minio`, `redis`, `clickhouse`) |
+| `neo4j` | — | `1G` (heap `256M–512M`, pagecache `256M`) | — |
+| `bifrost` | `1.0` | `512M` (`memswap_limit: 512M`, `GOMEMLIMIT: 450MiB`) | `http://127.0.0.1:4000/health` (`30s` / `5` retries / `15s` start) |
+| `postgres` (Langfuse) | `0.50` | `512M` | `pg_isready -U postgres` (`3s` / `10` retries) |
+| `minio` | `0.50` | `256M` | `mc ready local` (`1s` / `5` retries) |
+| `redis` | — | — | `redis-cli ping` (`3s` / `10` retries) |
+| `stack-control` / `docker-socket-proxy` | `0.25` ea | `128M` / `64M` | — |
+
+Total Langfuse v4 stack RAM ceiling: `1G + 1G + 1536M + 512M + 256M = 4.25 GiB`.

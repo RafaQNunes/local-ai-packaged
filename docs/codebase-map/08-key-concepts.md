@@ -1,56 +1,71 @@
 # Key Concepts
 
-## 1. Dual Postgres + LiteLLM Schema + Embedded SQLite
-- **`db`**: Supabase Postgres, shared by Supabase services, `n8n` (`public`), and **LiteLLM Proxy** (isolated schema `litellm` owned by non-superuser role `litellm_app`, created by `litellm-db-init` running `litellm/init-db.sh`). PostgREST only exposes `PGRST_DB_SCHEMAS` (`public,storage,graphql_public`), and `litellm/init-db.sh` explicitly revokes `litellm` from `PUBLIC`/`anon`/`authenticated`/`service_role` and revokes core Supabase schemas from `litellm_app`.
-- **`postgres`**: Dedicated `postgres:${POSTGRES_VERSION:-17}` container for Langfuse v4 only (`512M` memory limit), mapped to `127.0.0.1:5433` in private mode.
-- **Langflow SQLite**: `langflow` stores state in `/app/langflow/langflow.db`, not in either Postgres container.
+## Data stores & separation (CONFIRMED)
 
-## 2. Immutable Secrets & URI-Safe Passwords
-- `ENCRYPTION_KEY` must match `^[0-9a-fA-F]{64}$`.
-- `POSTGRES_PASSWORD` and `LITELLM_DB_PASSWORD` must not contain `@`, `%`, `:`, or `/` because they are interpolated raw into `DATABASE_URL` URIs (`start_services.py:95-138`).
-- `LITELLM_MASTER_KEY` must start with `sk-` (never pass it to client apps; issue Virtual Keys instead). `LITELLM_SALT_KEY` (`>= 32` chars) encrypts provider credentials stored in `litellm."LiteLLM_ProxyModelTable"` and `litellm."LiteLLM_CredentialsTable"`; losing or rotating it makes stored keys unreadable.
-- Secrets (`POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`, `SECRET_KEY_BASE`, `LITELLM_SALT_KEY`, `LITELLM_MASTER_KEY`, `LITELLM_DB_PASSWORD`) must not be rotated after first boot (`AGENTS.md`).
+- **Supabase Postgres (`db:5432`)**: Shared by Supabase services and `n8n` (`public` schema).
+- **Langfuse Postgres (`postgres:5432`, host `127.0.0.1:5433`)**: Dedicated `postgres:17` for Langfuse v4 only. Never mix backups/migrations with `db`.
+- **SQLite volumes**: `bifrost` stores config and request logs in `bifrost_data` (`/app/data/config.db`, `/app/data/logs.db`); `langflow` stores flows in `langflow` (`/app/langflow/langflow.db`).
+- **Shared Redis (`redis:6379`, `valkey:8-alpine`)**: Serves Langfuse queues/cache and SearXNG (DB `/0`, `searxng/settings-base.yml:11`) with empty auth (`REDIS_AUTH`). Excluded from `manage_services.py`.
 
-## 3. Shared Redis / Valkey (Unauthenticated)
-- `redis` (`docker.io/valkey/valkey:8-alpine`) serves Langfuse v4, SearXNG (`redis://redis:6379/0`, `searxng/settings-base.yml:10-11`), and LiteLLM exact cache (`db: 1`, `litellm/config.yaml:24-28`) with empty `REDIS_AUTH` by default. Enabling `--requirepass` requires updating `REDIS_AUTH` and `searxng/settings-base.yml` together. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `litellm`, and `litellm-db-init` (`manage_services.py:115-117`).
+## Default local models & AI Gateway (CONFIRMED)
 
-## 4. Internal Docker DNS
-- Services communicate inside the `localai` network using Compose service names (`http://ollama:11434`, `http://kong:8000`, `http://n8n:5678`, `http://qdrant:6333`, `http://langfuse-web:3000`, `db:5432`), never `localhost`.
+- **Default Ollama models** (`docker-compose.yml:60,145-147`, `.env.example:259-260`): `DEFAULT_CHAT_MODEL=gemma4:e2b` and `DEFAULT_EMBEDDING_MODEL=bge-m3`. Pulled automatically by `ollama-pull-llama-*` and configured on `open-webui`.
+- **Bifrost AI Gateway** (`maximhq/bifrost:latest`, `http://bifrost:4000/v1`, UI `http://localhost:4000`): Pre-configured with Ollama (`http://ollama:11434`, `models: ["*"]`) and an opt-in Langfuse v4 OTel plugin (`enabled: false`). Cloud providers, virtual keys, and dashboard auth are managed in Bifrost UI and persisted in `bifrost_data/config.db`.
 
-## 5. Private vs. Public Environments
-- `private` (default): `docker-compose.override.private.yml` exposes service ports on `127.0.0.1` (`DASHBOARD_PORT` defaults to `8090`), adds `docker-socket-proxy` and `stack-control` on internal network `control-internal`, and mounts `caddy-addon/private-control.caddy` for `/api/control/*`.
-- `public`: `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` apply `ports: !reset null` to `analytics`, `kong`, and `supavisor`; no control-plane containers or `/api/control/*` route exist. `start_services.py` warns (does not fail) on unsafe `LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, or `LETSENCRYPT_EMAIL`.
+## Immutable secrets & password constraints (CONFIRMED)
 
-## 6. Independent Optional Service Control
-- `manage_services.py` manages four memory-intensive optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`) plus `all` without modifying `docker-compose.yml` or `.env`.
-- `langfuse` uses staged startup (stage 1: `langfuse-postgres`, `langfuse-clickhouse`, `langfuse-minio` -> wait up to `90` s for `healthy` -> stage 2: `langfuse-web`, `langfuse-worker`) and reverse-order shutdown (`15` s timeout).
-- State is persisted atomically in `dashboard/state/services-state.json` (gitignored) with both `desired` and live Docker `status`. In private mode, `docker-compose.override.private.yml` overrides `restart: unless-stopped` on `neo4j`, `langfuse-web`, `langfuse-worker`, `clickhouse`, and `minio`, and `stack-control` enables `RECONCILE_ON_START=true` to guarantee Docker restarts match the saved configuration.
+- **Do not rotate after first boot**: `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars, validated by `start_services.py:88-94`), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`/`SECRET_KEY_BASE`, `BIFROST_ENCRYPTION_KEY` (if set).
+- **URI-safe `POSTGRES_PASSWORD`**: Must NOT contain `@`, `%`, `:`, or `/` (`start_services.py:96-103`), as it is interpolated raw into `DATABASE_URL`.
 
-## 7. `NODES_EXCLUDE=[]` Security Trade-off
-- `docker-compose.yml:32` sets `NODES_EXCLUDE=[]` in `x-n8n` to re-enable `LocalFileTrigger` and `ExecuteCommand` nodes (disabled by default in n8n v2+) so workflows can interact with `/data/shared` (`docker-compose.yml:113`).
+## Langfuse v4 low-RAM tuning (CONFIRMED)
 
-## 8. Known Doc-vs-Code Conflicts
-| Topic | Documentation claim | Actual implementation |
-| :--- | :--- | :--- |
-| Default Ollama models | `README.md:332-334`: `qwen2.5:7b-instruct-q4_K_M`, `nomic-embed-text` | `docker-compose.yml:59`: `gemma4:e2b`, `bge-m3` |
-| Default Dashboard port | `.env.example:19`: `http://localhost` (port `80`) | `docker-compose.override.private.yml:4`, `docker-compose.yml:159,167`, `README.md:53`: `8090` |
-| Caddy ports `:8001`–`:8008` | `.env.example:20,100`: Caddy listens locally on `:8001`–`:8008` | Default site labels exist (`docker-compose.yml:168-175`), but host ports `8001`–`8008` are not published |
-| `public` mode "all ports closed" | `README.md:273,296`: only `80` and `443` exposed | Override resets only `analytics`, `kong`, `supavisor`; other services rely on base `expose:` (upstream Supabase compose unverified) |
+- Total Langfuse ceiling is **`4.25G`**: `langfuse-web` (`1G`), `langfuse-worker` (`1G`), `clickhouse` (`1536M`), `postgres` (`512M`), `minio` (`256M`).
+- `langfuse/clickhouse/config.d/low-memory.xml` caps RAM ratio at `0.75`, caches at `128 MiB`/`64 MiB`, and sets `background_pool_size=4` × `background_merges_mutations_concurrency_ratio=8` (`32 >= 25` required by ClickHouse 26.8 `PROJECTION` sanity check).
+- `disable-logs.xml` disables 15 ClickHouse system log tables; `low-memory-profile.xml` caps `max_threads=2` and spills sorts/group-bys at `256 MiB`.
+- `langfuse-worker` enables `LANGFUSE_OBSERVATION_FIELD_OVERFLOW_ENABLED=true` with a `2 MiB` (`2097152`) MinIO offload threshold (`docker-compose.yml:300-301`).
+
+## Private-only control plane & security (CONFIRMED)
+
+- `docker-socket-proxy` (allows only `CONTAINERS=1`, `POST=1`, `ALLOW_START=1`, `ALLOW_STOP=1` on `internal: true` network `control-internal`) and `stack-control` exist **only** in `docker-compose.override.private.yml`.
+- `caddy-addon/private-control.caddy` is bind-mounted over the inert `caddy-addon/dashboard-api/control.conf` only in private mode.
+- `n8n` sets `NODES_EXCLUDE=[]` (`docker-compose.yml:33`) so `LocalFileTrigger` and `ExecuteCommand` work in n8n v2+.
+- `ollama` defaults `CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}` (`docker-compose.yml:48`); never set `CUDA_VISIBLE_DEVICES=""` (hides GPUs).
+
+## Operational commands (CONFIRMED)
+
+```bash
+python start_services.py --profile gpu-nvidia --check                     # Preflight check
+python start_services.py --profile gpu-nvidia                             # Start (private)
+python start_services.py --profile gpu-nvidia --environment public        # Public (:80/:443)
+python start_services.py --profile gpu-nvidia --upgrade                   # Pull & restart
+python start_services.py --profile gpu-nvidia --upgrade --update-supabase # + upstream Supabase
+python manage_services.py status                                          # Optional group status
+python manage_services.py stop|start <neo4j|langflow|qdrant|langfuse|all> # Toggle optional groups
+python manage_services.py sync --apply-desired                            # Reconcile to saved JSON
+```
+
+## Doc-vs-code conflicts observed (CONFIRMED)
+
+1. `.env.example:18` states Dashboard is served at `http://localhost` (port 80), contradicting `.env.example:142` and `docker-compose.override.private.yml:4` (`127.0.0.1:8090`).
+2. `.env.example:102-103` & `117-118` swap the example key prefixes in comments (`LANGFUSE_SECRET_KEY="pk-lf-..."`, `LANGFUSE_PUBLIC_KEY="sk-lf-..."`; Langfuse uses `pk-lf-` for public and `sk-lf-` for secret) and line `114` misspells `Bifropst`.
+3. `manage_services.py:13` docstring and `dashboard/index.html:79` say shared `redis` stays running for "SearXNG and n8n", but `x-n8n` (`docker-compose.yml:19-33`) has no Redis configuration (only Langfuse and SearXNG use `redis`).
+4. `docker-compose.yml:68` sets `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-host.docker.internal,ollama` (does not include `bifrost` unless overridden in `.env`).
 
 ## Follow one real request
 
-**Operator checks stack health from the browser (private mode):**
+Stopping Langfuse from the local Dashboard:
 
 ```text
-Browser opens http://localhost:8090/
--> docker-compose.override.private.yml (127.0.0.1:8090 -> caddy:8090)
--> Caddyfile:7-17 ({$DASHBOARD_HOSTNAME} -> /srv/dashboard/index.html)
--> dashboard/index.html loads styles.css & app.js
--> dashboard/app.js:681 init() -> loadConfig() -> GET /config.json (1500 ms timeout)
--> Caddyfile:8-12 returns 9 interpolated .env hostnames (no-store)
--> dashboard/app.js:700-701 selects "local" mode (no public hostnames)
--> renderServices() renders 10 cards from SERVICE_GROUPS
--> User clicks "Check Status" -> checkAllStatuses()
--> Promise.all(probeUrl(target.probeUrl, 2200)) with mode: "no-cors"
--> Status chips update to "Reachable" or "Unreachable"
+User clicks "Stop" on Langfuse card in dashboard/index.html
+→ toggleBtn click handler in dashboard/app.js:856-862
+→ runControlAction() POST /api/control/groups/langfuse/stop (120s timeout)
+→ Caddy (Caddyfile:13 → caddy-addon/private-control.caddy:1-3)
+→ reverse_proxy stack-control:8095
+→ ControlRequestHandler.do_POST() in manage_services.py:727-764
+→ ServiceController.set_groups_running(["langfuse"], running=False)
+→ DockerProxyBackend.stop_container() via http://docker-socket-proxy:2375
+   Stage 1 (reverse): POST /containers/langfuse-web/stop?t=15, langfuse-worker
+   Stage 2 (reverse): POST /containers/langfuse-postgres/stop?t=15, clickhouse, minio
+→ write_state_atomic() → dashboard/state/services-state.json
+→ HTTP 200 JSON snapshot → dashboard/app.js updates cards & shows toast
 ```

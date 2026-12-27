@@ -8,7 +8,7 @@
     handle /config.json {
         header Content-Type "application/json; charset=utf-8"
         header Cache-Control "no-store"
-        respond `{"dashboard":"{$DASHBOARD_HOSTNAME}","n8n":"{$N8N_HOSTNAME}","webui":"{$WEBUI_HOSTNAME}","langflow":"{$LANGFLOW_HOSTNAME}","langfuse":"{$LANGFUSE_HOSTNAME}","supabase":"{$SUPABASE_HOSTNAME}","neo4j":"{$NEO4J_HOSTNAME}","ollama":"{$OLLAMA_HOSTNAME}","searxng":"{$SEARXNG_HOSTNAME}","litellm":"{$LITELLM_HOSTNAME}"}` 200
+        respond `{"dashboard":"{$DASHBOARD_HOSTNAME}","n8n":"{$N8N_HOSTNAME}","webui":"{$WEBUI_HOSTNAME}","langflow":"{$LANGFLOW_HOSTNAME}","langfuse":"{$LANGFUSE_HOSTNAME}","supabase":"{$SUPABASE_HOSTNAME}","neo4j":"{$NEO4J_HOSTNAME}","ollama":"{$OLLAMA_HOSTNAME}","searxng":"{$SEARXNG_HOSTNAME}","bifrost":"{$BIFROST_HOSTNAME}"}` 200
     }
     import /etc/caddy/addons/dashboard-api/*.conf
     handle /state/* {
@@ -49,10 +49,10 @@
 #     reverse_proxy ollama:11434
 # }
 
-# # LiteLLM Gateway (Admin UI + OpenAI-compatible API)
-# # Uncomment only when LITELLM_HOSTNAME, LITELLM_MASTER_KEY, and strong LITELLM_UI_PASSWORD are set.
-# {$LITELLM_HOSTNAME} {
-#     reverse_proxy litellm:4000
+# # Bifrost AI Gateway (Web UI + OpenAI-compatible API)
+# # Uncomment only when BIFROST_HOSTNAME is set and dashboard auth is enabled in Bifrost Security settings.
+# {$BIFROST_HOSTNAME} {
+#     reverse_proxy bifrost:4000
 # }
 
 # Supabase

@@ -112,9 +112,7 @@ SERVICE_GROUPS: dict[str, ServiceGroup] = {
 ALLOWED_CONTAINERS: frozenset[str] = frozenset(
     container for group in SERVICE_GROUPS.values() for container in group.containers
 )
-EXCLUDED_SHARED_CONTAINERS: frozenset[str] = frozenset(
-    {"redis", "caddy", "db", "litellm", "litellm-db-init"}
-)
+EXCLUDED_SHARED_CONTAINERS: frozenset[str] = frozenset({"redis", "caddy", "db", "bifrost"})
 
 
 class ControlError(RuntimeError):

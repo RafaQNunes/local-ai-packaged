@@ -68,15 +68,15 @@
           defaultCommentedInCaddy: true,
         },
         {
-          id: "litellm",
-          name: "LiteLLM Gateway",
-          configKey: "litellm",
-          localUrl: "http://localhost:4000/ui",
-          probeUrl: "http://localhost:4000/health/liveliness",
-          internalDns: "http://litellm:4000/v1",
-          description: "Unified AI gateway, virtual keys, budgets, and provider credential vault.",
+          id: "bifrost",
+          name: "Bifrost AI Gateway",
+          configKey: "bifrost",
+          localUrl: "http://localhost:4000",
+          probeUrl: "http://localhost:4000/health",
+          internalDns: "http://bifrost:4000/v1",
+          description: "High-performance Go AI gateway, virtual keys, CEL routing, and OTel tracing.",
           icon: "gateway",
-          onlineNote: "Commented in Caddyfile by default (enable only with strong LITELLM_UI_PASSWORD).",
+          onlineNote: "Commented in Caddyfile by default (enable only with Bifrost dashboard auth).",
           defaultCommentedInCaddy: true,
         },
       ],
@@ -187,18 +187,6 @@
       value: "python manage_services.py sync --apply-desired",
     },
     {
-      label: "Backup LiteLLM schema (Supabase DB)",
-      value: "python manage_litellm.py backup",
-    },
-    {
-      label: "Export LiteLLM keys (masked)",
-      value: "python manage_litellm.py export-keys",
-    },
-    {
-      label: "Export LiteLLM provider keys (decrypted YAML)",
-      value: "python manage_litellm.py export-keys --include-secrets --format yaml",
-    },
-    {
       label: "Upgrade images & restart",
       value: "python start_services.py --profile gpu-nvidia --environment private --upgrade",
     },
@@ -211,7 +199,7 @@
 
   const INTERNAL_DNS_ITEMS = [
     { label: "Ollama", value: "http://ollama:11434" },
-    { label: "LiteLLM Gateway (OpenAI API)", value: "http://litellm:4000/v1" },
+    { label: "Bifrost Gateway (OpenAI API)", value: "http://bifrost:4000/v1" },
     { label: "n8n", value: "http://n8n:5678" },
     { label: "Qdrant", value: "http://qdrant:6333" },
     { label: "Kong (Supabase)", value: "http://kong:8000" },
@@ -229,7 +217,7 @@
     "neo4j",
     "ollama",
     "searxng",
-    "litellm",
+    "bifrost",
   ];
 
   const state = {

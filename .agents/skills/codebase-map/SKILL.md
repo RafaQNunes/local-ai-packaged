@@ -407,18 +407,28 @@ The Mermaid diagram should show relationships between major architectural compon
 
 Prefer a high-level diagram over a huge file-by-file diagram.
 
+### Layer ordering schema
+
+Order system architecture maps and diagrams in the following five tiers, moving from the backend foundation to the frontend web edge so the flow reads cleanly:
+
+1. **Backend key files** — core orchestration, scripts, and infrastructure definitions (e.g., Python files, `docker-compose.yml` and overrides)
+2. **Backend applications** — core data, storage, auth, and gateway services (e.g., Supabase, Bifrost)
+3. **Developer applications** — automation, workflow, and developer tooling services (e.g., n8n)
+4. **Frontend applications** — end-user application UIs (e.g., Open WebUI)
+5. **Frontend web apps (edge)** — reverse proxy, static web frontends, and ingress placed at the end (e.g., Caddy)
+
 Example structure:
 
 ```text
-User
+Backend key files (e.g., Python files, docker-compose.yml)
   ↓
-Frontend
+Backend applications (e.g., Supabase, Bifrost)
   ↓
-API
+Developer applications (e.g., n8n)
   ↓
-Application Services
+Frontend applications (e.g., Open WebUI)
   ↓
-Database
+Frontend web apps (edge, at the end — e.g., Caddy)
 ```
 
 Add external systems where relevant.
@@ -821,6 +831,7 @@ class ProgressionService,GridCell unwired;
 * Solid edges mean a direct synchronous call or a hard dependency.
 * Data stores use the cylinder shape `[(name)]`. External services and third-party packages use the stadium shape `([name])`.
 * Group by deployment boundary in the system architecture diagram, and by directory in the dependency graph. Do not mix the two in one diagram.
+* In system architecture diagrams, order subgraphs and layers using the five-tier **Layer ordering schema** from Section 2 (Backend key files → Backend applications → Developer applications → Frontend applications → Frontend web apps / edge, with Caddy at the end).
 * Node labels carry identity, not findings. Put "not wired in" in a style and a note, not in the node text.
 
 ---

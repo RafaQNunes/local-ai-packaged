@@ -10,6 +10,7 @@ volumes:
   caddy-data:
   caddy-config:
   valkey-data:
+  bifrost_data:
   langfuse_postgres_data:
   langfuse_clickhouse_data:
   langfuse_clickhouse_logs:
@@ -141,8 +142,6 @@ services:
       - 8080/tcp
     environment:
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
-      - OPENAI_API_BASE_URL=${OPENAI_API_BASE_URL:-http://litellm:4000/v1}
-      - OPENAI_API_KEY=${OPEN_WEBUI_LITELLM_KEY:-}
       - DEFAULT_MODELS=${DEFAULT_CHAT_MODEL:-gemma4:e2b}
       - EMBEDDING_ENGINE=ollama
       - EMBEDDING_MODEL=${DEFAULT_EMBEDDING_MODEL:-bge-m3}
@@ -155,57 +154,27 @@ services:
         limits:
           memory: 3G
 
-  litellm-db-init:
-    image: postgres:${POSTGRES_VERSION:-17}-alpine
-    container_name: litellm-db-init
-    restart: "no"
-    depends_on:
-      db:
-        condition: service_healthy
-    environment:
-      - POSTGRES_HOST=${POSTGRES_HOST:-db}
-      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
-      - POSTGRES_USER=${POSTGRES_USER:-postgres}
-      - POSTGRES_DB=${POSTGRES_DB:-postgres}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - LITELLM_DB_PASSWORD=${LITELLM_DB_PASSWORD}
-    volumes:
-      - ./litellm/init-db.sh:/init-db.sh:ro
-    entrypoint: ["/bin/sh", "/init-db.sh"]
-
-  litellm:
-    # Pin immutable @sha256 digest after first pull / cosign verification (never use :latest).
-    image: ghcr.io/berriai/litellm:v1.115.1
-    container_name: litellm
+  bifrost:
+    image: maximhq/bifrost:latest
+    container_name: bifrost
     restart: unless-stopped
     expose:
       - 4000/tcp
-    depends_on:
-      litellm-db-init:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    command: ["--config", "/app/config.yaml", "--port", "4000","--num_workers","1"]
     environment:
-      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
-      - DATABASE_URL=postgresql://litellm_app:${LITELLM_DB_PASSWORD}@${POSTGRES_HOST:-db}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}?schema=litellm
-      - STORE_MODEL_IN_DB=True
-      - MAX_IN_MEMORY_QUEUE_FLUSH_COUNT=100
-      - MAX_SIZE_IN_MEMORY_QUEUE=500
-      - LITELLM_DEFAULT_EMBEDDING_MODEL=ollama/${DEFAULT_EMBEDDING_MODEL:-bge-m3}
-      - LITELLM_SALT_KEY=${LITELLM_SALT_KEY}
-      - UI_USERNAME=${LITELLM_UI_USERNAME:-admin}
-      - UI_PASSWORD=${LITELLM_UI_PASSWORD}
-      - REDIS_HOST=${REDIS_HOST:-redis}
-      - REDIS_PORT=${REDIS_PORT:-6379}
-      - REDIS_PASSWORD=${REDIS_AUTH:-}
-      - LANGFUSE_PUBLIC_KEY=${LITELLM_LANGFUSE_PUBLIC_KEY:-}
-      - LANGFUSE_SECRET_KEY=${LITELLM_LANGFUSE_SECRET_KEY:-}
-      - LANGFUSE_OTEL_HOST=${LANGFUSE_OTEL_HOST:-http://langfuse-web:3000}
-      - LITELLM_OTEL_V2=${LITELLM_OTEL_V2:-true}
-      - LITELLM_OTEL_LANGFUSE_SPAN_SCOPE=${LITELLM_OTEL_LANGFUSE_SPAN_SCOPE:-llm_only}
+      - APP_HOST=0.0.0.0
+      - APP_PORT=4000
+      - APP_DIR=/app/data
+      - LOG_LEVEL=${BIFROST_LOG_LEVEL:-info}
+      - LOG_STYLE=json
+      - GOGC=${BIFROST_GOGC:-100}
+      - GOMEMLIMIT=${BIFROST_GOMEMLIMIT:-450MiB}
+      - BIFROST_ENCRYPTION_KEY=${BIFROST_ENCRYPTION_KEY:-}
+      - BIFROST_SETUP_TOKEN=${BIFROST_SETUP_TOKEN:-}
+      - BIFROST_LANGFUSE_AUTH=${BIFROST_LANGFUSE_AUTH:-}
     volumes:
-      - ./litellm/config.yaml:/app/config.yaml:ro
+      - bifrost_data:/app/data
+      - ./bifrost/config.json:/app/data/config.json:ro
+      - ./bifrost:/app/bifrost:ro
     cap_drop:
       - ALL
     security_opt:
@@ -214,18 +183,18 @@ services:
       test:
         [
           "CMD-SHELL",
-          "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)\"",
+          "wget --spider -q http://127.0.0.1:4000/health || curl -sf http://127.0.0.1:4000/health || exit 1",
         ]
-      interval: 60s
+      interval: 30s
       timeout: 5s
       retries: 5
-      start_period: 30s
-    memswap_limit: 1.5G
+      start_period: 15s
+    memswap_limit: 512M
     deploy:
       resources:
         limits:
           cpus: "1.0"
-          memory: 1.5G
+          memory: 512M
 
   n8n:
     <<: *service-n8n
@@ -299,7 +268,7 @@ services:
       - SEARXNG_HOSTNAME=${SEARXNG_HOSTNAME:-:8006}
       - LANGFUSE_HOSTNAME=${LANGFUSE_HOSTNAME:-:8007}
       - NEO4J_HOSTNAME=${NEO4J_HOSTNAME:-:8008}
-      - LITELLM_HOSTNAME=${LITELLM_HOSTNAME:-:8009}
+      - BIFROST_HOSTNAME=${BIFROST_HOSTNAME:-:8009}
       - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:-internal}
     cap_drop:
       - ALL
