@@ -351,3 +351,126 @@ def test_docker_compose_config_private_and_public_resolve() -> None:
         name: cfg["ports"] for name, cfg in public_data["services"].items() if cfg.get("ports")
     }
     assert set(exposed_public.keys()) == {"caddy"}
+
+
+def test_init_env_file_generates_valid_env_without_leaking_secrets(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """init_env_file must generate valid secrets, paired HS256 JWTs, and zero warnings."""
+    import hashlib
+    import hmac
+
+    template = REPO_ROOT / ".env.example"
+    output = tmp_path / ".env"
+
+    populated = start_services.init_env_file(template_path=template, output_path=output)
+    stdout = capsys.readouterr().out
+
+    assert len(populated) == 24
+    assert output.exists()
+    parsed = start_services.parse_env_file(output)
+
+    # Confirm no generated secret value is printed to stdout.
+    for key in populated:
+        assert key in stdout
+        value = parsed[key]
+        if len(value) >= 8:
+            assert value not in stdout
+
+    # Exact format and length checks.
+    assert len(parsed["ENCRYPTION_KEY"]) == 64
+    assert parsed["ENCRYPTION_KEY"] != "0" * 64
+    assert len(parsed["N8N_ENCRYPTION_KEY"]) == 64
+    assert len(parsed["N8N_USER_MANAGEMENT_JWT_SECRET"]) == 64
+    assert len(parsed["BIFROST_ENCRYPTION_KEY"]) == 64
+    assert len(parsed["BIFROST_SETUP_TOKEN"]) == 64
+    assert len(parsed["REALTIME_DB_ENC_KEY"]) == 16
+    assert len(parsed["VAULT_ENC_KEY"]) == 32
+    assert len(parsed["PG_META_CRYPTO_KEY"]) >= 32
+    assert len(parsed["SECRET_KEY_BASE"]) >= 64
+    assert len(parsed["S3_PROTOCOL_ACCESS_KEY_ID"]) == 32
+    assert parsed["S3_PROTOCOL_ACCESS_KEY_ID"] != "625729a08b95bf1b7ff351a663f3a23c"
+    assert len(parsed["S3_PROTOCOL_ACCESS_KEY_SECRET"]) == 64
+    assert (
+        parsed["S3_PROTOCOL_ACCESS_KEY_SECRET"]
+        != "850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907"
+    )
+    assert parsed["NEO4J_AUTH"].startswith("neo4j/")
+    assert not any(char in parsed["POSTGRES_PASSWORD"] for char in "@%:/")
+
+    # Verify ANON_KEY and SERVICE_ROLE_KEY HS256 signatures match JWT_SECRET.
+    jwt_secret = parsed["JWT_SECRET"].encode("utf-8")
+    for key, expected_role in (("ANON_KEY", "anon"), ("SERVICE_ROLE_KEY", "service_role")):
+        header_b64, payload_b64, signature_b64 = parsed[key].split(".")
+        expected_sig = start_services._base64url_encode(
+            hmac.new(
+                jwt_secret,
+                f"{header_b64}.{payload_b64}".encode("ascii"),
+                hashlib.sha256,
+            ).digest()
+        )
+        assert signature_b64 == expected_sig
+        pad = "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64 + pad))
+        assert payload["role"] == expected_role
+        assert payload["iss"] == "supabase"
+        assert payload["exp"] > payload["iat"]
+
+    # Generated .env must pass validate_env_file with zero warnings.
+    start_services.validate_env_file(environment="private", env_path=output)
+    validation_stdout = capsys.readouterr().out
+    assert "Warning:" not in validation_stdout
+
+
+def test_init_env_file_refuses_to_overwrite_existing_env(tmp_path: Path) -> None:
+    """init_env_file must exit 1 and preserve an existing .env file."""
+    template = REPO_ROOT / ".env.example"
+    output = tmp_path / ".env"
+    output.write_text("KEEP_ME=true\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc_info:
+        start_services.init_env_file(template_path=template, output_path=output)
+
+    assert exc_info.value.code == 1
+    assert output.read_text(encoding="utf-8") == "KEEP_ME=true\n"
+
+
+def test_init_env_file_refuses_when_db_data_exists(tmp_path: Path) -> None:
+    """init_env_file must exit 1 when persistent database directories are non-empty."""
+    template = REPO_ROOT / ".env.example"
+    output = tmp_path / ".env"
+    db_data = tmp_path / "supabase" / "docker" / "volumes" / "db" / "data"
+    db_data.mkdir(parents=True)
+    (db_data / "PG_VERSION").write_text("17\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc_info:
+        start_services.init_env_file(template_path=template, output_path=output)
+
+    assert exc_info.value.code == 1
+    assert not output.exists()
+
+
+def test_validate_env_file_warns_on_all_zero_encryption_key(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Default ENCRYPTION_KEY and S3 protocol demo keys must emit default-secret warnings."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        _valid_env_text(
+            ENCRYPTION_KEY="0" * 64,
+            S3_PROTOCOL_ACCESS_KEY_ID="625729a08b95bf1b7ff351a663f3a23c",
+            S3_PROTOCOL_ACCESS_KEY_SECRET="850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907",
+        ),
+        encoding="utf-8",
+    )
+
+    start_services.validate_env_file(environment="private", env_path=env_file)
+    stdout = capsys.readouterr().out
+    assert "ENCRYPTION_KEY" in stdout
+    assert "S3_PROTOCOL_ACCESS_KEY_ID" in stdout
+    assert "S3_PROTOCOL_ACCESS_KEY_SECRET" in stdout
+    assert "0" * 64 not in stdout
+    assert "625729a08b95bf1b7ff351a663f3a23c" not in stdout
+    assert "850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907" not in stdout

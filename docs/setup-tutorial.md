@@ -1,0 +1,746 @@
+# **Local AI Packaged** — Step-by-Step Setup Tutorial
+
+A complete, fresh-clone configuration guide for **Local AI Packaged** — taking you from `git clone` to a fully wired self-hosted AI stack.
+
+> [!NOTE]
+> **Scope**: This guide focuses on **Local / Private mode (`--environment private`)** and covers every primary service: **Supabase**, **n8n**, **Ollama**, **Open WebUI**, **Bifrost AI Gateway**, **Langfuse v4 (+ MinIO)**, **SearXNG + Redis (Valkey)**, and **Dashboard + Caddy**.
+>
+> **Neo4j**, **Langflow**, and **Qdrant** are intentionally kept secondary: only their minimal pre-boot `.env` requirements appear in Part 1, and optional activation is deferred to [Part 4 — Secondary Services Appendix](#part-4--secondary-services-appendix-neo4j-langflow-qdrant). A compact **Public / Cloud (`--environment public`)** checklist is included in [Step 1.8](#step-18--dashboard--caddy-private-default--public-checklist).
+
+---
+
+## Table of Contents
+
+- [Setup Flow Overview](#setup-flow-overview)
+- [Part 0 — Fresh Clone, Prerequisites & What Lives Where](#part-0--fresh-clone-prerequisites--what-lives-where)
+- [Part 1 — `.env` Configuration (App-by-App)](#part-1--env-configuration-app-by-app)
+  - [Step 1.1 — Create `.env` with `--init-env`](#step-11--create-env-with---init-env)
+  - [Step 1.2 — Supabase (Core DB, Auth, API Gateway, Storage & Studio)](#step-12--supabase-core-db-auth-api-gateway-storage--studio)
+  - [Step 1.3 — n8n (Workflow Automation & AI Agents)](#step-13--n8n-workflow-automation--ai-agents)
+  - [Step 1.4 — Ollama & Open WebUI (Local Models & Chat UI)](#step-14--ollama--open-webui-local-models--chat-ui)
+  - [Step 1.5 — Bifrost AI Gateway](#step-15--bifrost-ai-gateway)
+  - [Step 1.6 — Langfuse v4 (Observability & MinIO)](#step-16--langfuse-v4-observability--minio)
+  - [Step 1.7 — SearXNG & Shared Redis (Valkey)](#step-17--searxng--shared-redis-valkey)
+  - [Step 1.8 — Dashboard & Caddy (Private Default + Public Checklist)](#step-18--dashboard--caddy-private-default--public-checklist)
+  - [Step 1.9 — Minimal Pre-Boot `.env` Notes for Secondary Services](#step-19--minimal-pre-boot-env-notes-for-secondary-services)
+- [Part 2 — Preflight Validation & First Boot](#part-2--preflight-validation--first-boot)
+- [Part 3 — In-App Configurations (Post-Boot, Dependency Order)](#part-3--in-app-configurations-post-boot-dependency-order)
+  - [Internal Docker DNS Cheat-Sheet](#internal-docker-dns-cheat-sheet)
+  - [Step 3.1 — Dashboard (`http://localhost:8090`)](#step-31--dashboard-httplocalhost8090)
+  - [Step 3.2 — Langfuse v4 (`http://localhost:3000`) & MinIO (`http://localhost:9011`)](#step-32--langfuse-v4-httplocalhost3000--minio-httplocalhost9011)
+  - [Step 3.3 — Bifrost AI Gateway (`http://localhost:4000`)](#step-33--bifrost-ai-gateway-httplocalhost4000)
+  - [Step 3.4 — Open WebUI (`http://localhost:8080`)](#step-34--open-webui-httplocalhost8080)
+  - [Step 3.5 — n8n (`http://localhost:5678`)](#step-35--n8n-httplocalhost5678)
+  - [Step 3.6 — Supabase Studio (`http://localhost:8000`)](#step-36--supabase-studio-httplocalhost8000)
+  - [Step 3.7 — SearXNG (`http://localhost:8081`)](#step-37--searxng-httplocalhost8081)
+- [Part 4 — Secondary Services Appendix (Neo4j, Langflow, Qdrant)](#part-4--secondary-services-appendix-neo4j-langflow-qdrant)
+- [Part 5 — Day-2 Operations, Verification Checklist & Troubleshooting](#part-5--day-2-operations-verification-checklist--troubleshooting)
+
+---
+
+## Setup Flow Overview
+
+```mermaid
+flowchart TD
+  P0["Part 0: Fresh Clone & Prerequisites<br/>Docker Desktop / WSL 2, Python 3, Git, Hardware Profile"]
+  P1["Part 1: .env Configuration (App-by-App)<br/>Generate secrets + Supabase JWTs, Immutable Rules, Per-App Knobs"]
+  P2["Part 2: Preflight & First Boot<br/>start_services.py --check -> start_services.py -> stop unused optional groups"]
+  P3["Part 3: In-App Configurations (Dependency Order)<br/>Dashboard -> Langfuse -> Bifrost -> Open WebUI -> n8n -> Supabase -> SearXNG"]
+  P4["Part 4: Secondary Services Appendix<br/>Neo4j, Langflow, Qdrant (deferred)"]
+  P5["Part 5: Day-2 Ops, Verification Checklist & Troubleshooting"]
+
+  P0 --> P1 --> P2 --> P3 --> P4 --> P5
+```
+
+---
+
+## Part 0 — Fresh Clone, Prerequisites & What Lives Where
+
+### 0.1 Required Tools
+
+- **Git** — used to clone this repository and let `start_services.py` sparse-clone upstream Supabase on first boot.
+- **Python 3** (3.10+ recommended; stdlib only — no `pip install` needed).
+- **Docker & Docker Compose v2** (`docker compose` plugin or `docker-compose`):
+  - **Windows**: Install **Docker Desktop** with the **WSL 2 backend** enabled. Keep *"Expose daemon on tcp://localhost:2375 without TLS"* **disabled** (this stack uses an isolated `docker-socket-proxy` in private mode instead).
+  - **Linux (NVIDIA GPU)**: Install Docker Engine, Compose plugin, and the NVIDIA Container Toolkit.
+  - **macOS (Apple Silicon)**: Docker Desktop works with `--profile cpu`, or run native Ollama on macOS with `--profile none` (see [Step 1.4](#step-14--ollama--open-webui-local-models--chat-ui)).
+
+### 0.2 Clone the Repository
+
+**PowerShell (Windows):**
+
+```powershell
+git clone https://github.com/RafaQNunes/local-ai-packaged.git MyHub
+Set-Location MyHub
+```
+
+**Bash (Linux / macOS / Git Bash):**
+
+```bash
+git clone https://github.com/RafaQNunes/local-ai-packaged.git MyHub
+cd MyHub
+```
+
+### 0.3 Windows Only — Recommended WSL 2 Memory Limits
+
+If you run Docker Desktop on Windows, copy [`.wslconfig.example`](./.wslconfig.example) to your Windows user profile so WSL 2 can run the stack comfortably and automatically reclaim idle RAM and disk space:
+
+```powershell
+Copy-Item .\docs\.wslconfig.example "$env:USERPROFILE\.wslconfig"
+```
+
+Open `$env:USERPROFILE\.wslconfig` (e.g. `C:\Users\<username>\.wslconfig`) and adjust `memory=` (for example `12GB`–`20GB`) and `swap=` to fit your machine. Wait to restart WSL 2 until after installing Docker Desktop, then run `wsl --shutdown` and reopen Docker Desktop.
+
+### 0.4 Choose Your Hardware Profile
+
+You will pass one of these profiles to `start_services.py`:
+
+| Profile Flag | When to Use | Ollama Behavior |
+| :--- | :--- | :--- |
+| `--profile gpu-nvidia` | NVIDIA GPU (Linux or Windows WSL 2) | Runs `ollama-gpu` with GPU reservation |
+| `--profile gpu-amd` | AMD GPU (Linux ROCm) | Runs `ollama-gpu-amd` (`ollama/ollama:rocm`) |
+| `--profile cpu` | No GPU / fallback CPU inference | Runs `ollama-cpu` |
+| `--profile none` | Native Ollama on host (e.g., Apple Silicon Mac) | Skips Ollama container; set `OLLAMA_BASE_URL=http://host.docker.internal:11434` in `.env` |
+
+### 0.5 What Exists, What Gets Created & Where You Configure Things
+
+On a fresh clone, several paths referenced by Compose and scripts do **not** exist yet because they are listed in [`.gitignore`](../.gitignore).
+
+> [!WARNING]
+> **Do not create any of these missing files manually right now.** Every required file is generated either by `python start_services.py --init-env` (Part 1) or automatically during first boot (Part 2).
+
+<details>
+<summary>Here is the complete map of what lives where across the setup lifecycle:</summary>
+
+| Layer / Stage | Path or Location | Status on Fresh Clone | Who Creates It / What You Configure |
+| :--- | :--- | :--- | :--- |
+| **1. Pre-wired repo files** | `bifrost/config.json`, `searxng/settings-base.yml`, `langfuse/clickhouse/*.xml`, `Caddyfile` | Present (tracked) | Already configured: Bifrost Ollama provider + opt-in OTel plugin, SearXNG Valkey DB `/0` + HTML/JSON output, Langfuse v4 and Caddy reverse proxy rules. |
+| **2. Environment (Part 1)** | `.env` | Missing | **You (via `--init-env`)** — run `python start_services.py --init-env` in [Step 1.1](#step-11--create-env). Holds all secrets, encryption keys, Supabase JWTs/URLs/auth, default Ollama models & GPU settings, optional Bifrost/Langfuse keys, SearXNG Granian workers, and Caddy hostnames/ports. |
+| **3. First-boot auto-generated (Part 2)** | `supabase/` | Missing | **Automatic** — `start_services.py` sparse-clones `supabase/supabase` (`master`, `docker/` only) and normalizes `pooler.exs` line endings on Windows. |
+| **3. First-boot auto-generated (Part 2)** | `supabase/docker/.env` | Missing | **Automatic** — `start_services.py` writes a scoped file containing only Supabase-referenced keys on every start. **Never edit it directly.** |
+| **3. First-boot auto-generated (Part 2)** | `searxng/settings.yml` | Missing | **Automatic** — `start_services.py` copies `searxng/settings-base.yml` and generates a random 64-hex `secret_key`. |
+| **3. First-boot auto-generated (Part 2)** | `dashboard/state/services-state.json` | Missing | **Automatic** — created by `manage_services.py sync` during `start_services.py`. |
+| **3. First-boot auto-generated (Part 2)** | `./shared/`, `./neo4j/`, and named Docker volumes (`ollama_storage`, `bifrost_data`, `open-webui`, `n8n_storage`, `valkey-data`, `langfuse_*`, `caddy-*`, `qdrant_storage`, `langflow`) | Missing | **Automatic** — created by Docker Compose on first start (`./shared` mounts into n8n at `/data/shared`). |
+| **4. App UIs (Part 3)** | Browser UIs after first boot | Configured after boot | Admin/owner accounts, Langfuse API keys (unless using `LANGFUSE_INIT_*`), Bifrost cloud provider keys & Virtual Keys, Open WebUI → Bifrost & SearXNG connections, n8n credentials, and Supabase `pgvector` extension / buckets / tables. |
+| **5. Not needed** | `archive/`, `bifrost/datasheet.json`, `bifrost/model-parameters.json` | Missing | Optional personal/local files ignored by Git. Bifrost automatically syncs its own model catalog inside `bifrost_data`. |
+
+</details>
+
+---
+
+## Part 1 — `.env` Configuration (App-by-App)
+
+Work through **Steps 1.1 → 1.9** in order before starting any container.
+
+### Step 1.1 — Create `.env`
+
+<details>
+<summary><strong>Automatic Alternative: create `.env` with `python start_services.py --init-env`</strong></summary>
+
+On a fresh clone (before first boot), let [`start_services.py`](../start_services.py) create `.env` from `.env.example` and populate all 24 secrets — including paired Supabase HS256 JWTs and S3 protocol keys — in one safe command:
+
+```bash
+python start_services.py --init-env
+```
+
+You can also generate and immediately run preflight checks in one step:
+
+```bash
+python start_services.py --init-env --profile <profile> --check # replace <profile> for  `gpu-nvidia`, `gpu-amd`, `cpu`, or `none`
+```
+
+What `--init-env` does (and why it is safe):
+
+- **Never overwrites** an existing `.env` file (exits with status `1` if `.env` already exists).
+- **Refuses to run** if persistent database directories (`supabase/docker/volumes/db/data` or `neo4j/data`) already contain data, preventing accidental rotation of immutable secrets.
+- **Never prints secret values** to your terminal — it lists only the key names populated.
+- **Uses Python's standard library only** (works identically in Windows PowerShell, Linux, macOS, and Git Bash — no `openssl` or `sh` required).
+
+> [!CAUTION]
+> **Immutable Secrets — NEVER Rotate After First Boot**
+>
+> Once containers initialize their databases/volumes on first boot, rotating any of these values will break decryption or database authentication:
+>
+> - `POSTGRES_PASSWORD` (Supabase Postgres `db` + n8n + Langfuse `postgres`)
+> - `N8N_ENCRYPTION_KEY` (encrypts saved n8n credentials)
+> - `ENCRYPTION_KEY` (Langfuse — **must be exactly 64 hex chars**)
+> - `LANGFUSE_SALT` & `NEXTAUTH_SECRET` (Langfuse)
+> - `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY` (Supabase Auth / API / Storage)
+> - `PG_META_CRYPTO_KEY`, `REALTIME_DB_ENC_KEY`, `SECRET_KEY_BASE`, `VAULT_ENC_KEY` (Supabase internal encryption)
+> - `BIFROST_ENCRYPTION_KEY` (if set before encrypting provider keys in Bifrost)
+>
+> Back up your generated `.env` in a password manager before your first boot.
+
+> [!WARNING]
+> **`POSTGRES_PASSWORD` Character Rule**
+>
+> If you ever customize `POSTGRES_PASSWORD` manually, do **not** include `@`, `%`, `:`, or `/`. It is interpolated directly into `DATABASE_URL` strings across Langfuse, Supavisor, and n8n; `start_services.py` hard-fails if any of those four characters appear.
+
+#### What `--init-env` Generates (24 Keys)
+
+| Category | Keys Generated | Format / Why It Matters |
+| :--- | :--- | :--- |
+| **Paired Supabase JWTs** | `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY` | HS256 JWTs (`iss: "supabase"`, 10-year expiry) signed with your `JWT_SECRET`. Demo JWTs in `.env.example` expire on **`2027-01-09`**. |
+| **Strict-length / URI-safe** | `POSTGRES_PASSWORD` (48 hex), `ENCRYPTION_KEY` (64 hex), `REALTIME_DB_ENC_KEY` (16 chars), `VAULT_ENC_KEY` (32 chars), `PG_META_CRYPTO_KEY` (48 chars), `SECRET_KEY_BASE` (64 chars) | Exact lengths prevent container crashes; hex avoids `@`, `%`, `:`, `/` in `DATABASE_URL`. |
+| **App secrets & logins** | `N8N_ENCRYPTION_KEY` (64 hex), `N8N_USER_MANAGEMENT_JWT_SECRET` (64 hex), `DASHBOARD_PASSWORD`, `POOLER_TENANT_ID`, `CLICKHOUSE_PASSWORD`, `MINIO_ROOT_PASSWORD`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `S3_PROTOCOL_ACCESS_KEY_ID` (32 hex), `S3_PROTOCOL_ACCESS_KEY_SECRET` (64 hex) | Replaces publicly known `.env.example` defaults flagged by `start_services.py --check`. |
+| **Optional / deferred** | `BIFROST_ENCRYPTION_KEY` (64 hex), `BIFROST_SETUP_TOKEN` (64 hex), `NEO4J_AUTH`, `LOGFLARE_PUBLIC_ACCESS_TOKEN`, `LOGFLARE_PRIVATE_ACCESS_TOKEN` | Bifrost keys recommended before adding cloud API keys; `NEO4J_AUTH` used when Neo4j starts; `LOGFLARE_*` used only with `docker-compose.logs.yml`. |
+
+</details>
+
+<br>
+
+<details>
+<summary><strong>Manual Alternative (if you prefer inspecting/copying secrets yourself)</strong></summary>
+
+1. Copy `.env.example` to `.env` (`Copy-Item .env.example .env` in PowerShell, or `cp .env.example .env` in Bash).
+2. Run the equivalent Python 3 stdlib command to print all 24 keys and paste them manually (no duplicates):
+
+```bash
+python -c "import base64, hashlib, hmac, json, secrets, time; b64u = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=').decode(); jwt_secret = secrets.token_hex(32); sign = lambda role: (lambda msg: msg + '.' + b64u(hmac.new(jwt_secret.encode(), msg.encode(), hashlib.sha256).digest()))(b64u(json.dumps({'alg':'HS256','typ':'JWT'}, separators=(',',':')).encode()) + '.' + b64u(json.dumps({'role':role,'iss':'supabase','iat':int(time.time()),'exp':int(time.time())+315360000}, separators=(',',':')).encode())); items = [('N8N_ENCRYPTION_KEY', secrets.token_hex(32)), ('N8N_USER_MANAGEMENT_JWT_SECRET', secrets.token_hex(32)), ('POSTGRES_PASSWORD', secrets.token_hex(24)), ('JWT_SECRET', jwt_secret), ('ANON_KEY', sign('anon')), ('SERVICE_ROLE_KEY', sign('service_role')), ('DASHBOARD_PASSWORD', secrets.token_urlsafe(24)), ('POOLER_TENANT_ID', str(1000 + secrets.randbelow(9000))), ('PG_META_CRYPTO_KEY', secrets.token_hex(24)), ('REALTIME_DB_ENC_KEY', secrets.token_hex(8)), ('SECRET_KEY_BASE', secrets.token_hex(32)), ('VAULT_ENC_KEY', secrets.token_hex(16)), ('S3_PROTOCOL_ACCESS_KEY_ID', secrets.token_hex(16)), ('S3_PROTOCOL_ACCESS_KEY_SECRET', secrets.token_hex(32)), ('NEO4J_AUTH', 'neo4j/' + secrets.token_hex(16)), ('CLICKHOUSE_PASSWORD', secrets.token_hex(16)), ('MINIO_ROOT_PASSWORD', secrets.token_hex(16)), ('LANGFUSE_SALT', secrets.token_hex(16)), ('NEXTAUTH_SECRET', secrets.token_hex(16)), ('ENCRYPTION_KEY', secrets.token_hex(32)), ('BIFROST_ENCRYPTION_KEY', secrets.token_hex(32)), ('BIFROST_SETUP_TOKEN', secrets.token_hex(32)), ('LOGFLARE_PUBLIC_ACCESS_TOKEN', secrets.token_hex(24)), ('LOGFLARE_PRIVATE_ACCESS_TOKEN', secrets.token_hex(24))]; print('\n'.join(f'{k}={v}' for k, v in items))"
+```
+
+3. Optionally, you can write each key to `.env` manually.
+
+</details>
+
+---
+
+### Step 1.2 — Supabase (Core DB, Auth, API Gateway, Storage & Studio)
+
+Already populated by `--init-env` (or the manual alternative above) — verify these keys in the Supabase sections of `.env`:
+
+| Variable | Requirement | What to Set / Notes |
+| :--- | :--- | :--- |
+| `POSTGRES_PASSWORD` | **Required · Immutable · URI-safe** | 48-hex value (shared by Supabase `db`, n8n, and Langfuse `postgres`). |
+| `JWT_SECRET` | **Required · Immutable** | 64-hex value (`>= 32` chars). Must match `ANON_KEY` and `SERVICE_ROLE_KEY`. |
+| `ANON_KEY` | **Required · Immutable** | HS256 `anon` JWT signed with your `JWT_SECRET`. |
+| `SERVICE_ROLE_KEY` | **Required · Immutable** | HS256 `service_role` JWT signed with your `JWT_SECRET`. |
+| `DASHBOARD_USERNAME` | Required | Studio Basic Auth username (keep `supabase` or customize). |
+| `DASHBOARD_PASSWORD` | **Required** · Rotatable | Strong password (do not leave `.env.example` default). |
+| `POOLER_TENANT_ID` | Required | Random tenant ID (e.g., 4-digit number). |
+| `PG_META_CRYPTO_KEY` | **Required · Immutable** | 32+ chars (`token_hex(24)` gives 48). |
+| `REALTIME_DB_ENC_KEY` | **Required · Immutable** | **Exactly 16 chars** (`token_hex(8)`). |
+| `SECRET_KEY_BASE` | **Required · Immutable** | 64+ chars (`token_hex(32)`). |
+| `VAULT_ENC_KEY` | **Required · Immutable** | **Exactly 32 chars** (`token_hex(16)`). |
+| `S3_PROTOCOL_ACCESS_KEY_ID` | **Required** · Rotatable | Strong password (do not leave `.env.example` default). |
+| `S3_PROTOCOL_ACCESS_KEY_SECRET` | **Required** · Rotatable | Strong password (do not leave `.env.example` default). |
+
+#### Storage Settings (File-Based — Works Out of the Box)
+
+- Leave the three `"stub"` values as-is when using the default file-based storage (`supabase/docker/volumes/storage`).
+- The two `S3_PROTOCOL_ACCESS_KEY_*` keys are **generated fresh by `--init-env`** (matching upstream `supabase/docker/utils/generate-keys.sh` — do not reuse the public demo values from `.env.example`):
+
+```env
+GLOBAL_S3_BUCKET=stub
+REGION=stub
+STORAGE_TENANT_ID=stub
+# Already populated by --init-env (32-hex ID and 64-hex secret):
+# S3_PROTOCOL_ACCESS_KEY_ID=<generated-32-hex>
+# S3_PROTOCOL_ACCESS_KEY_SECRET=<generated-64-hex>
+```
+
+- **Where `S3_PROTOCOL_ACCESS_KEY_*` are used**: Only by `supabase-storage` to authenticate **external S3-compatible clients** (`aws s3`, `rclone`, `boto3`, DuckDB) hitting `http://localhost:8000/storage/v1/s3`. They are **not** used by Supabase Studio, the JS/Python SDK (`ANON_KEY` / `SERVICE_ROLE_KEY`), or Langfuse's MinIO (`minio` / `MINIO_ROOT_PASSWORD`).
+- **Safe to rotate anytime**: Unlike the immutable keys above, these are static startup auth keys — update `.env` and re-run `start_services.py` to rotate without affecting existing buckets or files.
+- **Note on `docker-compose.s3.yml`**: Do not layer upstream's `supabase/docker/docker-compose.s3.yml` directly into this stack; its `minio` service name collides with Langfuse's `minio` service.
+
+#### URLs, PostgREST & Optional Supabase Features
+
+Keep these defaults for local private mode:
+
+```env
+API_GW_HTTP_PORT=8000
+POSTGRES_HOST=db
+POSTGRES_DB=postgres
+POSTGRES_PORT=5432
+PGRST_DB_SCHEMAS=public,graphql_public
+PGRST_DB_EXTRA_SEARCH_PATH=public
+PGRST_DB_MAX_ROWS=1000
+SITE_URL=http://localhost:3000
+API_EXTERNAL_URL=http://localhost:8000/auth/v1
+SUPABASE_PUBLIC_URL=http://localhost:8000
+ENABLE_EMAIL_SIGNUP=true
+ENABLE_EMAIL_AUTOCONFIRM=true
+IMGPROXY_AUTO_WEBP=true
+```
+
+- **Keep `/auth/v1` on `API_EXTERNAL_URL`**: Upstream Supabase Auth uses `${API_EXTERNAL_URL}` as its JWT issuer and builds `${API_EXTERNAL_URL}/callback` to match Envoy's `/auth/v1/callback` route.
+- **SQL Editor Assistant (optional)**: Set `OPENAI_API_KEY=` only if you want AI SQL assistance inside Supabase Studio.
+- **Google OAuth (optional)**: Uncomment `GOOGLE_ENABLED`, `GOOGLE_CLIENT_ID`, and `GOOGLE_SECRET` in `.env` **and** uncomment the matching `GOTRUE_EXTERNAL_GOOGLE_*` lines in `supabase/docker/docker-compose.yml` after first boot.
+- **Optional Logflare/Vector analytics**: `LOGFLARE_PUBLIC_ACCESS_TOKEN` and `LOGFLARE_PRIVATE_ACCESS_TOKEN` are only active if you manually layer `supabase/docker/docker-compose.logs.yml`. Replace them with your generated values anyway for good hygiene.
+- **Leave `JWT_KEYS`, `JWT_JWKS`, `*_ASYMMETRIC`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` empty** unless intentionally configuring asymmetric ES256 auth keys later.
+
+---
+
+### Step 1.3 — n8n (Workflow Automation & AI Agents)
+
+Already populated by `--init-env` — verify both keys in `.env`:
+
+| Variable | Requirement | What to Set |
+| :--- | :--- | :--- |
+| `N8N_ENCRYPTION_KEY` | **Required · Immutable** | 64-hex value from `--init-env`. |
+| `N8N_USER_MANAGEMENT_JWT_SECRET` | **Required · Immutable** | Distinct 64-hex value from `--init-env`. |
+
+What Compose wires automatically for n8n (no extra `.env` keys needed):
+
+- Uses Supabase Postgres (`db:5432`, user `postgres`, password `${POSTGRES_PASSWORD}`, schema `public`).
+- Waits until `db` is `healthy` before booting.
+- Sets `N8N_WEBHOOK_URL` from `N8N_HOSTNAME` (defaults to `http://localhost:5678` in private mode).
+- Sets `NODES_EXCLUDE=[]` so `LocalFileTrigger` and `ExecuteCommand` remain enabled in n8n v2+ for local `/data/shared` workflows.
+
+---
+
+### Step 1.4 — Ollama & Open WebUI (Local Models & Chat UI)
+
+These defaults pull lightweight, capable local models and seed them into Open WebUI on first boot:
+
+```env
+OLLAMA_GPU_COUNT=all
+OLLAMA_SCHED_SPREAD=1
+OLLAMA_KEEP_ALIVE=10m
+# CUDA_VISIBLE_DEVICES=0
+
+DEFAULT_CHAT_MODEL=gemma4:e2b
+DEFAULT_EMBEDDING_MODEL=bge-m3
+```
+
+Key rules & optional tuning:
+
+- **`DEFAULT_CHAT_MODEL` & `DEFAULT_EMBEDDING_MODEL`**: Automatically pulled by `ollama-pull-llama-*` and configured on Open WebUI (`DEFAULT_MODELS`, `EMBEDDING_ENGINE=ollama`, `EMBEDDING_MODEL`). You can pull additional models anytime later.
+- **GPU selection**: Leave `CUDA_VISIBLE_DEVICES` **commented out** to expose all GPUs. For a single GPU on a multi-GPU host, uncomment and set e.g. `CUDA_VISIBLE_DEVICES=0`. **Never set `CUDA_VISIBLE_DEVICES=""`** (an empty string hides all GPUs; `start_services.py` rejects it).
+- **VRAM / Context tuning (optional — uncomment to override Compose defaults)**:
+  - `OLLAMA_CONTEXT_LENGTH=32768`
+  - `OLLAMA_FLASH_ATTENTION=1`
+  - `OLLAMA_KV_CACHE_TYPE=q8_0`
+  - `OLLAMA_MAX_LOADED_MODELS=3`
+- **Apple Silicon macOS (`--profile none`)**: Uncomment and set `OLLAMA_BASE_URL=http://host.docker.internal:11434`. Otherwise leave it commented so Open WebUI uses `http://ollama:11434`.
+
+> [!NOTE]
+> Open WebUI stores `DEFAULT_MODELS` and `EMBEDDING_MODEL` in its SQLite `webui.db` (`PersistentConfig`) on first boot. Changing them in `.env` after first boot will not override values saved in the UI.
+
+---
+
+### Step 1.5 — Bifrost AI Gateway
+
+Recommended before adding any cloud provider API keys inside Bifrost:
+
+| Variable | Requirement | What to Set |
+| :--- | :--- | :--- |
+| `BIFROST_ENCRYPTION_KEY` | **Recommended · Immutable** | 64-hex value from `--init-env` (`>= 32` chars). Protects encrypted keys inside `bifrost_data/config.db`. |
+| `BIFROST_SETUP_TOKEN` | Optional / Recommended | 64-hex value from `--init-env`. |
+| `BIFROST_LANGFUSE_AUTH` | Optional (set later) | **Leave empty** during initial setup unless using Langfuse headless init in [Step 1.6](#optional-fast-track--headless-langfuse-first-boot-langfuse_init_). You will populate it in [Step 3.2](#step-32--langfuse-v4-httplocalhost3000--minio-httplocalhost9011) after generating Langfuse API keys. |
+
+Optional runtime tuning (defaults already applied inside Compose within Bifrost's `512M` RAM cap):
+
+```env
+# BIFROST_LOG_LEVEL=info
+# BIFROST_GOGC=100
+# BIFROST_GOMEMLIMIT=450MiB
+```
+
+---
+
+### Step 1.6 — Langfuse v4 (Observability & MinIO)
+
+Already populated by `--init-env` — verify these keys in the Langfuse section of `.env`:
+
+| Variable | Requirement | What to Set |
+| :--- | :--- | :--- |
+| `CLICKHOUSE_PASSWORD` | **Required** | Random password from `--init-env` (`token_hex(16)`). |
+| `MINIO_ROOT_PASSWORD` | **Required** | Random password from `--init-env` (`token_hex(16)`). Used with default username `minio`. |
+| `LANGFUSE_SALT` | **Required · Immutable** | Random secret from `--init-env` (`token_hex(16)`). |
+| `NEXTAUTH_SECRET` | **Required · Immutable** | Random secret from `--init-env` (`token_hex(16)`). |
+| `NEXTAUTH_URL` | **Required** | `http://localhost:3000` for private mode (set to `https://langfuse.yourdomain.com` in public mode). |
+| `ENCRYPTION_KEY` | **Required · Immutable** | **Strictly 64 hex chars** from `--init-env` (`start_services.py` blocks startup if invalid). |
+| `LANGFUSE_OBSERVATION_FIELD_OVERFLOW_ENABLED` | Default `true` | Offloads observation fields `> 2 MiB` (`2097152` bytes) to MinIO to keep ClickHouse RAM low. |
+
+Note that `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST` already defaults to `host.docker.internal,ollama,bifrost` in `docker-compose.yml` so Langfuse Playground and Evaluators can reach both Ollama and Bifrost.
+
+#### Optional Fast-Track — Headless Langfuse First Boot (`LANGFUSE_INIT_*`)
+
+If you want to skip creating the Langfuse org, project, user, and API keys manually in the browser (Step 3.2) — and wire `BIFROST_LANGFUSE_AUTH` before your very first boot — uncomment and fill these variables **only before your first boot on an empty Langfuse database**:
+
+```env
+LANGFUSE_INIT_ORG_ID=myhub-org
+LANGFUSE_INIT_ORG_NAME=MyHub
+LANGFUSE_INIT_PROJECT_ID=myhub-project
+LANGFUSE_INIT_PROJECT_NAME=LocalAI
+LANGFUSE_INIT_PROJECT_PUBLIC_KEY=pk-lf-<generate-your-own>
+LANGFUSE_INIT_PROJECT_SECRET_KEY=sk-lf-<generate-your-own>
+LANGFUSE_INIT_USER_EMAIL=you@example.com
+LANGFUSE_INIT_USER_NAME=Admin
+LANGFUSE_INIT_USER_PASSWORD=<strong-password>
+```
+
+If you skip this fast-track, leave all `LANGFUSE_INIT_*` lines commented out and create your account & keys in the UI during [Step 3.2](#step-32--langfuse-v4-httplocalhost3000--minio-httplocalhost9011).
+
+*(Also note: `LANGFLOW_LANGFUSE_PUBLIC_KEY` and `LANGFLOW_LANGFUSE_SECRET_KEY` can stay empty for now since Langflow is secondary. If you ever set `LANGFUSE_BASE_URL`, keep it commented out or set to `http://langfuse-web:3000` — never `http://localhost:3000`.)*
+
+---
+
+### Step 1.7 — SearXNG & Shared Redis (Valkey)
+
+No required `.env` variables are needed for SearXNG or Redis in private mode:
+
+- `start_services.py` automatically creates `searxng/settings.yml` from `searxng/settings-base.yml` and generates a random 64-hex `secret_key`.
+- SearXNG connects to shared `redis` (`valkey:8-alpine`) at `valkey://redis:6379/0` with empty auth (`REDIS_AUTH`). If you ever enable `--requirepass` on Valkey, update `REDIS_AUTH` and `searxng/settings-base.yml` together.
+- Optional Granian concurrency tuning (defaults suit single-node local use):
+
+```env
+# SEARXNG_GRANIAN_WORKERS=1
+# SEARXNG_GRANIAN_BLOCKING_THREADS=4
+```
+
+---
+
+### Step 1.8 — Dashboard & Caddy (Private Default + Public Checklist)
+
+For **Local / Private mode (`--environment private`)**, keep:
+
+```env
+DASHBOARD_PORT=8090
+```
+
+All services — including Caddy (`80`, `443`, `8090`), Supabase Envoy (`8000`), and Supavisor (`5432`, `6543`) — are strictly bound to `127.0.0.1` loopback via `docker-compose.override.private.yml`.
+
+#### Compact Public / Cloud Checklist (`--environment public`)
+
+Only apply these steps if deploying to a public server with a domain:
+
+1. Point DNS `A` records for each subdomain to your server IP and open TCP ports `80` and `443`.
+2. In `.env`, uncomment `DASHBOARD_HOSTNAME`, `N8N_HOSTNAME`, `WEBUI_HOSTNAME`, `LANGFLOW_HOSTNAME`, `SUPABASE_HOSTNAME`, `LANGFUSE_HOSTNAME`, `NEO4J_HOSTNAME`, and set `LETSENCRYPT_EMAIL=you@yourdomain.com`.
+3. Update `NEXTAUTH_URL=https://langfuse.yourdomain.com`, `SUPABASE_PUBLIC_URL=https://supabase.yourdomain.com`, `API_EXTERNAL_URL=https://supabase.yourdomain.com/auth/v1`, and `SITE_URL=https://<your-app-url>`.
+4. Lock down Langflow: uncomment `LANGFLOW_AUTO_LOGIN=false`, `LANGFLOW_SUPERUSER`, `LANGFLOW_SUPERUSER_PASSWORD`, and `LANGFLOW_SECRET_KEY`.
+5. Keep `{$BIFROST_HOSTNAME}` commented in [`Caddyfile`](../Caddyfile) until you enable Bifrost dashboard auth inside the UI ([Step 3.3](#step-33--bifrost-ai-gateway-httplocalhost4000)); then uncomment the block in `Caddyfile` and `BIFROST_HOSTNAME` in `.env`.
+6. Keep `{$OLLAMA_HOSTNAME}` and `{$SEARXNG_HOSTNAME}` commented out unless protected with authentication (neither has built-in auth).
+7. Start with `python start_services.py --profile <profile> --environment public` (`docker-compose.override.public.yml` resets non-Caddy ports so only `:80` and `:443` are exposed; `stack-control` and `docker-socket-proxy` are not deployed).
+
+---
+
+### Step 1.9 — Minimal Pre-Boot `.env` Notes for Secondary Services
+
+Even though we defer Neo4j, Langflow, and Qdrant UI configuration to [Part 4](#part-4--secondary-services-appendix-neo4j-langflow-qdrant), check these pre-boot items now:
+
+- **Neo4j**: Already replaced with a random `neo4j/<password>` by `--init-env`. (If editing manually, set it before first boot — Neo4j applies `NEO4J_AUTH` **only when `./neo4j/data` is empty**, and `start_services.py --check` warns if left as `neo4j/password`.)
+- **Langflow**: Nothing required in `.env` for `--environment private` (`LANGFLOW_AUTO_LOGIN` defaults to `true`). For public deployments, follow Step 1.8.
+- **Qdrant**: Nothing required in `.env`.
+
+---
+
+## Part 2 — Preflight Validation & First Boot
+
+### Step 2.1 — Run Read-Only Preflight Checks
+
+Validate `.env`, secret formats, Git, Docker CLI/daemon, and Compose before creating or starting anything:
+
+```bash
+python start_services.py --profile <profile> --check # replace <profile> for  `gpu-nvidia`, `gpu-amd`, `cpu`, or `none`
+```
+
+Confirm:
+
+- No `Error:` lines (exit code `0`).
+- No unexpected `Warning:` lines about default secrets from `.env.example`.
+- On a fresh clone, seeing *"Supabase checkout not yet cloned"* and *"SearXNG settings.yml not created yet"* is completely normal.
+
+### Step 2.2 — Start the Stack (First Boot)
+
+```bash
+python start_services.py --profile <profile> # replace <profile> for  `gpu-nvidia`, `gpu-amd`, `cpu`, or `none`
+```
+
+What happens automatically on first boot (expect several minutes for image & model downloads):
+
+1. Validates `.env` and sparse-clones `./supabase/` (`docker/` only) from GitHub.
+2. Normalizes Windows CRLF → LF line endings in `supabase/docker/volumes/pooler/pooler.exs`.
+3. Writes a **scoped `supabase/docker/.env`** (only Supabase-referenced keys — none of your n8n, Langfuse, or Bifrost secrets are copied there).
+4. Creates `searxng/settings.yml` from `searxng/settings-base.yml` with a generated random `secret_key`.
+5. Runs a single dependency-ordered Docker Compose pass (`-p localai`): waits for `db` healthy before Supabase services & `n8n`, `redis` healthy before `searxng` & Langfuse, `postgres`/`clickhouse`/`minio` healthy before `langfuse-web`/`worker`, and `bifrost` healthy before `open-webui`.
+6. Launches `ollama-pull-llama-*` to pull `DEFAULT_CHAT_MODEL` (`gemma4:e2b`) and `DEFAULT_EMBEDDING_MODEL` (`bge-m3`).
+7. Refreshes `dashboard/state/services-state.json` and prints `Dashboard available at: http://localhost:8090`.
+
+Watch the model download finish with:
+
+```bash
+docker logs -f ollama-pull-llama
+```
+
+Press `Ctrl+C` once you see it exit cleanly (or check `docker ps -a --filter name=ollama-pull-llama` shows `Exited (0)`).
+
+### Step 2.3 — Optionally Stop Secondary Services to Save RAM
+
+Since this walkthrough defers **Neo4j**, **Langflow**, **langfuse** and **Qdrant**, you can stop them immediately (or leave them stopped from the Dashboard UI in Step 3.1):
+
+```bash
+python manage_services.py stop neo4j langflow langfuse qdrant
+```
+
+In private mode, `stack-control` saves this desired state to `dashboard/state/services-state.json` and reconciles it automatically on future restarts (`RECONCILE_ON_START=true`). Shared `redis`, `caddy`, `db`, and `bifrost` are protected and never stopped by `manage_services.py`.
+
+---
+
+## Part 3 — In-App Configurations (Post-Boot, Dependency Order)
+
+Configure the apps **in the order below** so each service's generated keys and URLs are ready for the next app.
+
+### Internal Docker DNS Cheat-Sheet
+
+> [!IMPORTANT]
+> **Never use `localhost` or `127.0.0.1` inside container UIs** (Open WebUI, n8n, Bifrost, Langfuse). Inside Docker, `localhost` refers to the container itself — always use the **Internal Docker DNS** column below.
+
+| Service | Host Browser URL (`private`) | Internal Docker DNS (Use Inside Apps) |
+| :--- | :--- | :--- |
+| **Dashboard (`caddy`)** | `http://localhost:8090` | `http://caddy:8090` |
+| **Ollama** | `http://localhost:11434` | `http://ollama:11434` |
+| **Bifrost AI Gateway** | `http://localhost:4000` | `http://bifrost:4000/v1` |
+| **Open WebUI** | `http://localhost:8080` | `http://open-webui:8080` |
+| **n8n** | `http://localhost:5678` | `http://n8n:5678` |
+| **Supabase Studio / API** | `http://localhost:8000` | `http://kong:8000` *(Envoy alias)* |
+| **Supabase Postgres** | `127.0.0.1:5432` (pooler `6543`) | `db:5432` |
+| **SearXNG** | `http://localhost:8081` | `http://searxng:8080` |
+| **Langfuse v4 Web** | `http://localhost:3000` | `http://langfuse-web:3000` |
+| **MinIO S3 / Console** | `http://localhost:9011` *(API `9010`)* | `http://minio:9000` |
+
+---
+
+### Step 3.1 — Dashboard (`http://localhost:8090`)
+
+1. Open `http://localhost:8090` in your browser.
+2. Confirm the header shows **Local** mode (detected from Caddy `/config.json`).
+3. Click **Check Status** to probe all running services.
+4. In the **Optional Services** panel, verify `langfuse` is **Running** (if you want observability now) and stop `neo4j`, `langflow`, and `qdrant` if you didn't already in Step 2.3.
+5. Expand **Quick Reference** anytime for one-click copy of stack commands and internal Docker DNS addresses.
+
+---
+
+### Step 3.2 — Langfuse v4 (`http://localhost:3000`) & MinIO (`http://localhost:9011`)
+
+*(Complete this step before Bifrost if you want LLM tracing/observability enabled right away. If you don't need tracing yet, skip to [Step 3.3](#step-33--bifrost-ai-gateway-httplocalhost4000) and stop the `langfuse` group via `python manage_services.py stop langfuse` to save up RAM.)*
+
+1. **Initial Account, Org & Project** *(skip if you used `LANGFUSE_INIT_*` in Step 1.6)*:
+   - Open `http://localhost:3000` and click **Sign Up** to create your local admin user.
+   - Create an **Organization** (e.g., `MyHub`) and a **Project** (e.g., `LocalAI`).
+2. **Generate Project API Keys**:
+   - Go to **Project Settings → API Keys → Create new API keys**.
+   - Copy both values carefully:
+     - **Public Key**: starts with **`pk-lf-`** *(do **not** copy the Project ID/CUID by mistake)*.
+     - **Secret Key**: starts with **`sk-lf-`**.
+3. **Encode `BIFROST_LANGFUSE_AUTH` for `.env`**:
+
+   **PowerShell (Windows):**
+
+   ```powershell
+   $pair = "pk-lf-YOUR_PUBLIC_KEY:sk-lf-YOUR_SECRET_KEY"
+   "BIFROST_LANGFUSE_AUTH=Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
+   ```
+
+   **Bash (Linux / macOS / Git Bash):**
+
+   ```bash
+   printf 'BIFROST_LANGFUSE_AUTH=Basic %s\n' "$(printf 'pk-lf-YOUR_PUBLIC_KEY:sk-lf-YOUR_SECRET_KEY' | base64 | tr -d '\n')"
+   ```
+
+   Paste the printed `BIFROST_LANGFUSE_AUTH=Basic ...` line into your root `.env` (you will activate the plugin in Step 3.3).
+   You can verify the encoding with:
+
+   ```bash
+   python start_services.py --profile gpu-nvidia --check
+   ```
+
+   *(Confirm there is no `BIFROST_LANGFUSE_AUTH` format warning.)*
+4. **Optional — Add an LLM Connection** (for Langfuse Playground / LLM-as-a-Judge):
+   - Go to **Project Settings → LLM Connections → Add LLM Connection**.
+   - Use OpenAI-compatible base URL `http://bifrost:4000/v1` (with a Virtual Key created in Step 3.3) or `http://ollama:11434/v1`. Both `ollama` and `bifrost` are already allowed by `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST`.
+5. **MinIO Console (Optional Inspection)**:
+   - Open `http://localhost:9011`, sign in with username `minio` and your `MINIO_ROOT_PASSWORD`, and verify the `langfuse` bucket exists (used for event uploads and `> 2 MiB` overflow payloads).
+
+---
+
+### Step 3.3 — Bifrost AI Gateway (`http://localhost:4000`)
+
+Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), storing config and logs in SQLite (`bifrost_data` volume).
+
+1. Open `http://localhost:4000`.
+2. **Verify Pre-Wired Ollama Provider**:
+   - Open **Providers** and confirm `ollama` is already configured (seeded from [`bifrost/config.json`](../bifrost/config.json)) pointing to `http://ollama:11434` with wildcard models `["*"]`.
+3. **Add Cloud Providers (Optional)**:
+   - Add API keys for any external providers you use (OpenAI, Anthropic, Google Gemini, OpenRouter, etc.). They are stored encrypted in `bifrost_data/config.db` using `BIFROST_ENCRYPTION_KEY`.
+4. **Create Virtual Keys**:
+   - Go to **Virtual Keys** and create dedicated keys for each client app (e.g., `open-webui`, `n8n`), assigning allowed providers/models and optional budgets or rate limits.
+   - Copy these Virtual Keys — you will use them in Open WebUI (Step 3.4) and n8n (Step 3.5).
+5. **Enable Dashboard Auth / Security**:
+   - Configure authentication in Bifrost **Security** settings (mandatory before ever exposing `BIFROST_HOSTNAME` in `Caddyfile`).
+6. **Optional — Enable Langfuse v4 OTel Tracing**:
+   - Confirm `BIFROST_LANGFUSE_AUTH=Basic ...` is saved in `.env` (from Step 3.2).
+   - Edit [`bifrost/config.json`](../bifrost/config.json) and change the `otel` plugin from `"enabled": false` to `"enabled": true`.
+   - Recreate only the `bifrost` container so it picks up the new `.env` value and config:
+
+     ```bash
+     docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml up -d --force-recreate bifrost
+     ```
+
+   - Send a test request through `http://bifrost:4000/v1` (or via Open WebUI / n8n after Steps 3.4–3.5) and confirm a trace appears in Langfuse (`http://localhost:3000`).
+
+> [!TIP]
+> If you stop the optional `langfuse` group later to save RAM, set `"enabled": false` back in `bifrost/config.json` (or disable the plugin in Bifrost UI) if you want to avoid failed OTel export retries.
+
+---
+
+### Step 3.4 — Open WebUI (`http://localhost:8080`)
+
+1. Open `http://localhost:8080` and create the **first local Admin account**.
+2. **Verify Default Local Models (Ollama)**:
+   - Confirm your configured `DEFAULT_CHAT_MODEL` (default: `gemma4:e2b` in `.env`, mapped to `DEFAULT_MODELS` in Open WebUI) appears in the model selector once `ollama-pull-llama` finishes.
+   - Open **Admin Panel → Settings → Documents / Embeddings** and verify the embedding engine is `ollama` with your configured `DEFAULT_EMBEDDING_MODEL` (default: `bge-m3` in `.env`, mapped to `EMBEDDING_MODEL` in Open WebUI).
+   - *(You can customize both model names in `.env` before first boot in [Step 1.4](#step-14--ollama--open-webui-local-models--chat-ui). If you change them later, re-run `start_services.py` or pull via `docker exec ollama ollama pull <model>`, and update the active default inside Open WebUI's UI because `webui.db` persists first-boot settings.)*
+3. **Connect Bifrost Gateway (Local + Cloud Models in One Place)**:
+   - Open **Admin Panel → Settings → Connections → OpenAI API**.
+   - Click **+** to add a connection:
+     - **URL**: `http://bifrost:4000/v1`
+     - **API Key**: your `open-webui` Bifrost Virtual Key from Step 3.3
+   - Save and verify models load in the chat dropdown.
+4. **Enable SearXNG Web Search**:
+   - Open **Admin Panel → Settings → Web Search**.
+   - Toggle **Enable Web Search** on.
+   - **Web Search Engine**: `searxng`
+   - **Searxng Query URL**: `http://searxng:8080/search?q=<query>&format=json`
+   - Save and run a quick chat prompt with **Web Search** toggled on.
+5. **Note on `PersistentConfig`**: Open WebUI persists settings in `webui.db` (`open-webui` volume); after first boot, changes made in the UI take precedence over `.env`.
+
+---
+
+### Step 3.5 — n8n (`http://localhost:5678`)
+
+1. Open `http://localhost:5678` and create your **local Owner account** (skip or dismiss the optional paid license prompt).
+2. Open **Overview → Credentials → Create Credential** and set up the core connections using **internal Docker DNS**:
+
+   | Credential Type | Field Values |
+   | :--- | :--- |
+   | **Ollama** | Base URL: `http://ollama:11434` |
+   | **External LLM APIs (via Bifrost by OpenAI Connector)** | Base URL: `http://bifrost:4000/v1` · API Key: your `n8n` Bifrost Virtual Key |
+   | **Postgres** | Host: `db` · Port: `5432` · Database: `postgres` · User: `postgres` · Password: `POSTGRES_PASSWORD` from `.env` · SSL: `disable` |
+   | **Supabase** | Host: `http://kong:8000` · Service Role Secret: `SERVICE_ROLE_KEY` from `.env` *(or `ANON_KEY` for scoped RLS access)* |
+   | **SearXNG (HTTP Request)** | Method: `GET` · URL: `http://searxng:8080/search?q={{ encodeURIComponent($json.query) }}&format=json` |
+
+3. **Local Files for RAG / Automation**:
+   - Host folder `./shared` is mounted inside n8n at `/data/shared`.
+   - `NODES_EXCLUDE=[]` is pre-configured so `LocalFileTrigger` and `ExecuteCommand` nodes work out of the box in n8n v2+.
+
+---
+
+### Step 3.6 — Supabase Studio (`http://localhost:8000`)
+
+1. Open `http://localhost:8000` and enter your Basic Auth credentials (`DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` from `.env`).
+2. **Enable `pgvector` (for RAG / Embeddings in Postgres)**:
+   - Open **Database → Extensions**, search for `vector`, and toggle it **on** (or run `create extension if not exists vector;` in **SQL Editor**).
+3. **Important Schema Note**:
+   - n8n stores its own tables in the `public` schema of this same `db` instance. Avoid dropping unknown tables in `public` (or put your custom app/RAG tables in a dedicated schema or clearly prefixed table names).
+4. **Storage & Auth**:
+   - Create Storage buckets under **Storage** if your workflows store files/documents.
+   - Manage Auth users, redirect URLs, and email templates under **Authentication**.
+
+---
+
+### Step 3.7 — SearXNG (`http://localhost:8081`)
+
+SearXNG has **no admin UI**. It is already pre-configured with `valkey://redis:6379/0` and JSON API output.
+
+1. Verify the health and JSON API from your terminal:
+
+   **PowerShell (Windows):**
+
+   ```powershell
+   curl.exe -sS http://localhost:8081/healthz
+   curl.exe -sS -H "X-Forwarded-For: 127.0.0.1" "http://localhost:8081/search?q=localai&format=json" | Select-Object -First 10
+   ```
+
+   **Bash (Linux / macOS / Git Bash):**
+
+   ```bash
+   curl -sS http://localhost:8081/healthz
+   curl -sS -H "X-Forwarded-For: 127.0.0.1" "http://localhost:8081/search?q=localai&format=json" | head -c 500
+   ```
+
+2. To customize search engines, language defaults, or safe search later, edit `searxng/settings.yml` (gitignored, generated on first boot) and restart SearXNG:
+
+   ```bash
+   docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml restart searxng
+   ```
+
+---
+
+## Part 4 — Secondary Services Appendix (Neo4j, Langflow, Qdrant)
+
+These three optional services are deferred from the main walkthrough. Enable any of them anytime without editing `.env` or `docker-compose.yml`:
+
+| Service | Start Command | Local URL | Internal Docker DNS | Minimal Notes When Enabling Later |
+| :--- | :--- | :--- | :--- | :--- |
+| **Neo4j** | `python manage_services.py start neo4j` | `http://localhost:7474` | `neo4j:7474` / `bolt://neo4j:7687` | Uses `NEO4J_AUTH` set in Step 1.9 (applied only when `./neo4j/data` is empty). Plugins go in `./neo4j/plugins`. RAM capped at `1G` (heap `256M–512M`, pagecache `256M`). |
+| **Langflow** | `python manage_services.py start langflow` | `http://localhost:7860` | `http://langflow:7860` | Uses local SQLite (`langflow` volume, capped at `2G` RAM / `2.0` CPUs). Configure Global Variables in UI (Bifrost Virtual Key, `http://bifrost:4000/v1`). For optional Langfuse tracing, set `LANGFLOW_LANGFUSE_PUBLIC_KEY` and `LANGFLOW_LANGFUSE_SECRET_KEY` in `.env` (leave `LANGFUSE_BASE_URL` unset or `http://langfuse-web:3000`) and recreate `langflow`. |
+| **Qdrant** | `python manage_services.py start qdrant` | `http://localhost:6333/dashboard` | `http://qdrant:6333` *(gRPC `6334`)* | No API key configured by default (`qdrant_storage` volume). Create collections directly from n8n/Langflow or the dashboard. Local-only (not routed through Caddy). |
+
+Check status or stop them again at any time:
+
+```bash
+python manage_services.py status
+python manage_services.py stop neo4j langflow qdrant
+```
+
+---
+
+## Part 5 — Day-2 Operations, Verification Checklist & Troubleshooting
+
+### 5.1 End-to-End Verification Checklist
+
+- [ ] `python start_services.py --profile <profile> --check` exits `0` with no unintended warnings.
+- [ ] `http://localhost:8090` loads in **Local** mode, **Check Status** shows primary services reachable, and **Optional Services** controls work.
+- [ ] `ollama-pull-llama` exited `0` (`DEFAULT_CHAT_MODEL` / `DEFAULT_EMBEDDING_MODEL`, default `gemma4:e2b` and `bge-m3`, are pulled).
+- [ ] `http://localhost:4000` shows `ollama` provider healthy and your Virtual Keys created.
+- [ ] `http://localhost:8080` chats with your `DEFAULT_CHAT_MODEL` (default `gemma4:e2b`), lists Bifrost models, and returns **SearXNG Web Search** results.
+- [ ] `http://localhost:5678` tests green on Ollama, Bifrost (OpenAI), Postgres (`db:5432`), and Supabase (`http://kong:8000`) credentials.
+- [ ] `http://localhost:8000` logs in with `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` and displays schemas/extensions.
+- [ ] `http://localhost:8081/search?q=test&format=json` returns HTTP `200` JSON results.
+- [ ] *(If Langfuse OTel enabled)* A chat request routed through `http://bifrost:4000/v1` creates a trace in `http://localhost:3000`.
+
+### 5.2 Common Day-2 Commands
+
+```bash
+# Check optional service group status
+python manage_services.py status
+
+# Pull updated container images & restart (keeps your volumes and .env)
+python start_services.py --profile gpu-nvidia --upgrade
+
+# Also pull upstream supabase/docker updates
+python start_services.py --profile gpu-nvidia --upgrade --update-supabase
+
+# Reconcile Docker to dashboard/state/services-state.json
+python manage_services.py sync --apply-desired
+
+# Stop the whole stack (private mode; volumes are preserved)
+docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile gpu-nvidia down
+```
+
+### 5.3 Separate Data Stores (Backup Awareness)
+
+Never mix backups or migrations between these separate stores:
+
+- **`db` (`supabase-db`)**: Supabase + n8n (`public` schema).
+- **`postgres` (`langfuse-postgres`)**: Langfuse v4 only (`postgres:17`, host `127.0.0.1:5433`).
+- **`bifrost_data` volume**: Bifrost SQLite (`config.db`, `logs.db`).
+- **`langflow` volume**: Langflow SQLite (`langflow.db`).
+- **`clickhouse` / `minio` / `valkey-data` / `n8n_storage` / `open-webui` / `ollama_storage`**: Each in its own named Docker volume.
+
+### 5.4 Troubleshooting
+
+| Symptom | Cause | Fix |
+| :--- | :--- | :--- |
+| `Error: ENCRYPTION_KEY in .env must be a 64-character hex string` | Placeholder or wrong length | Generate with `python -c "import secrets; print(secrets.token_hex(32))"`. |
+| `Error: POSTGRES_PASSWORD ... unsupported URI characters` | Contains `@`, `%`, `:`, or `/` | Replace with a hex/alphanumeric password before first boot. |
+| `Error: CUDA_VISIBLE_DEVICES is set to an empty string` | `CUDA_VISIBLE_DEVICES=""` hides all GPUs | Comment out the line to use all GPUs, or set indices (e.g., `0`). |
+| Connection refused inside n8n / Open WebUI / Langflow | Used `http://localhost:...` inside a container | Switch to the **Internal Docker DNS** address (`http://ollama:11434`, `http://bifrost:4000/v1`, `db:5432`, `http://kong:8000`, `http://searxng:8080`, `http://langfuse-web:3000`). |
+| `BIFROST_LANGFUSE_AUTH` warning / OTel 401 errors | Used Project ID instead of `pk-lf-...`, or swapped `pk-lf-`/`sk-lf-` order | Re-encode `Basic base64(pk-lf-...:sk-lf-...)` from Langfuse **Project Settings → API Keys**, update `.env`, and recreate `bifrost`. |
+| Bifrost OTel enabled but no traces appear | `otel.enabled` still `false` in `bifrost/config.json`, or `langfuse` group is stopped | Set `"enabled": true`, start `langfuse` (`python manage_services.py start langfuse`), and recreate `bifrost`. |
+| Open WebUI ignores new `DEFAULT_MODELS` in `.env` | Already initialized in `webui.db` (`PersistentConfig`) | Change the default model in Open WebUI **Admin Panel → Settings**. |
+| SearXNG restart loop on Linux | Container cannot write `searxng/settings.yml` | Run `chmod 755 searxng` and restart `searxng`. |
+| `supabase/` files missing or corrupted | Interrupted first clone | Delete `./supabase/` and re-run `python start_services.py --profile <profile>`. |
+| Supabase Auth/DB fails after changing `POSTGRES_PASSWORD` | Old volume initialized with previous password | Before keeping data, revert to the original password — or on a fresh disposable install, wipe `supabase/docker/volumes/db/data` and restart. |

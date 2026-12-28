@@ -13,12 +13,16 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
+import hmac
+import json
 import platform
 import re
 import secrets
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 OPTIONAL_SUPABASE_ONLY_KEYS: frozenset[str] = frozenset(
@@ -48,7 +52,18 @@ EXAMPLE_SECRET_DEFAULTS: dict[str, frozenset[str]] = {
     "MINIO_ROOT_PASSWORD": frozenset({"super-secret-key-2"}),
     "LANGFUSE_SALT": frozenset({"super-secret-key-3"}),
     "NEXTAUTH_SECRET": frozenset({"super-secret-key-4"}),
+    "ENCRYPTION_KEY": frozenset({"0" * 64}),
+    "S3_PROTOCOL_ACCESS_KEY_ID": frozenset({"625729a08b95bf1b7ff351a663f3a23c"}),
+    "S3_PROTOCOL_ACCESS_KEY_SECRET": frozenset(
+        {"850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907"}
+    ),
 }
+
+SUPABASE_JWT_TTL_SECONDS: int = 315_360_000  # 10 years
+INITIALIZED_DATA_DIRS: tuple[Path, ...] = (
+    Path("supabase") / "docker" / "volumes" / "db" / "data",
+    Path("neo4j") / "data",
+)
 
 PUBLIC_HOSTNAME_KEYS: tuple[str, ...] = (
     "DASHBOARD_HOSTNAME",
@@ -194,6 +209,180 @@ def validate_bifrost_langfuse_auth(value: str) -> str | None:
             "regenerate it from Langfuse Project Settings -> API Keys before enabling Bifrost OTel."
         )
     return None
+
+
+def _base64url_encode(raw: bytes) -> str:
+    """
+    Encode raw bytes using unpadded URL-safe Base64 for JWT segments.
+
+    Args:
+        raw: Bytes to encode.
+
+    Returns:
+        Unpadded URL-safe Base64 ASCII string.
+    """
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def sign_supabase_jwt(
+    jwt_secret: str,
+    role: str,
+    *,
+    issued_at: int | None = None,
+    ttl_seconds: int = SUPABASE_JWT_TTL_SECONDS,
+) -> str:
+    """
+    Sign a legacy HS256 Supabase API key JWT with the given ``JWT_SECRET``.
+
+    Args:
+        jwt_secret: Symmetric HS256 signing secret matching ``JWT_SECRET``.
+        role: Supabase role claim (``anon`` or ``service_role``).
+        issued_at: Optional Unix epoch timestamp; defaults to current time.
+        ttl_seconds: Token lifetime in seconds (default: 10 years).
+
+    Returns:
+        Compact HS256 JWT string.
+    """
+    iat = int(time.time()) if issued_at is None else issued_at
+    header_json = json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8")
+    payload_json = json.dumps(
+        {"role": role, "iss": "supabase", "iat": iat, "exp": iat + ttl_seconds},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    signing_input = f"{_base64url_encode(header_json)}.{_base64url_encode(payload_json)}"
+    signature = hmac.new(
+        jwt_secret.encode("utf-8"),
+        signing_input.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"{signing_input}.{_base64url_encode(signature)}"
+
+
+def generate_env_secrets() -> dict[str, str]:
+    """
+    Generate a fresh, format-valid mapping of stack secrets and paired Supabase JWTs.
+
+    Returns:
+        Dictionary mapping environment variable names to freshly generated values.
+    """
+    jwt_secret = secrets.token_hex(32)
+    return {
+        "N8N_ENCRYPTION_KEY": secrets.token_hex(32),
+        "N8N_USER_MANAGEMENT_JWT_SECRET": secrets.token_hex(32),
+        "POSTGRES_PASSWORD": secrets.token_hex(24),
+        "JWT_SECRET": jwt_secret,
+        "ANON_KEY": sign_supabase_jwt(jwt_secret, "anon"),
+        "SERVICE_ROLE_KEY": sign_supabase_jwt(jwt_secret, "service_role"),
+        "DASHBOARD_PASSWORD": secrets.token_urlsafe(24),
+        "POOLER_TENANT_ID": str(1000 + secrets.randbelow(9000)),
+        "PG_META_CRYPTO_KEY": secrets.token_hex(24),
+        "REALTIME_DB_ENC_KEY": secrets.token_hex(8),
+        "SECRET_KEY_BASE": secrets.token_hex(32),
+        "VAULT_ENC_KEY": secrets.token_hex(16),
+        "NEO4J_AUTH": f"neo4j/{secrets.token_hex(16)}",
+        "CLICKHOUSE_PASSWORD": secrets.token_hex(16),
+        "MINIO_ROOT_PASSWORD": secrets.token_hex(16),
+        "LANGFUSE_SALT": secrets.token_hex(16),
+        "NEXTAUTH_SECRET": secrets.token_hex(16),
+        "ENCRYPTION_KEY": secrets.token_hex(32),
+        "BIFROST_ENCRYPTION_KEY": secrets.token_hex(32),
+        "BIFROST_SETUP_TOKEN": secrets.token_hex(32),
+        "LOGFLARE_PUBLIC_ACCESS_TOKEN": secrets.token_hex(24),
+        "LOGFLARE_PRIVATE_ACCESS_TOKEN": secrets.token_hex(24),
+        "S3_PROTOCOL_ACCESS_KEY_ID": secrets.token_hex(16),
+        "S3_PROTOCOL_ACCESS_KEY_SECRET": secrets.token_hex(32),
+    }
+
+
+def find_initialized_data_dirs(repo_root: Path | str = ".") -> list[Path]:
+    """
+    Find persistent database directories that already contain initialized data.
+
+    Args:
+        repo_root: Repository root path to inspect.
+
+    Returns:
+        List of non-empty initialized data directory paths.
+    """
+    base = Path(repo_root).resolve()
+    found: list[Path] = []
+    for relative_dir in INITIALIZED_DATA_DIRS:
+        candidate = (base / relative_dir).resolve()
+        if candidate.is_dir() and any(candidate.iterdir()):
+            found.append(relative_dir)
+    return found
+
+
+def init_env_file(
+    template_path: Path | str = ".env.example",
+    output_path: Path | str = ".env",
+) -> list[str]:
+    """
+    Create root ``.env`` from ``.env.example`` populated with freshly generated secrets.
+
+    Refuses to overwrite an existing ``.env`` or run when persistent database
+    directories already contain data so immutable secrets cannot be clobbered.
+    Secret values are never printed to stdout or stderr.
+
+    Args:
+        template_path: Path to the source ``.env.example`` template.
+        output_path: Destination path for the newly created ``.env`` file.
+
+    Returns:
+        List of environment variable names populated with generated values.
+    """
+    template_file = Path(template_path).resolve()
+    output_file = Path(output_path).resolve()
+
+    if not template_file.exists():
+        _emit_error(f"Error: Template file not found at {template_file}.")
+        sys.exit(1)
+
+    if output_file.exists():
+        _emit_error(
+            f"Error: {output_file.name} already exists at {output_file}; refusing to overwrite it."
+        )
+        _emit_error(
+            "Back up or remove it manually only if you are performing a fresh, uninitialized setup."
+        )
+        sys.exit(1)
+
+    initialized_dirs = find_initialized_data_dirs(output_file.parent)
+    if initialized_dirs:
+        joined = ", ".join(str(path) for path in initialized_dirs)
+        _emit_error(
+            f"Error: Found initialized data directories ({joined}). "
+            "Refusing to generate new immutable secrets against existing databases."
+        )
+        sys.exit(1)
+
+    generated = generate_env_secrets()
+    updated_lines: list[str] = []
+    populated_keys: list[str] = []
+
+    with template_file.open(encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.rstrip("\r\n")
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and "=" in line:
+                key = line.split("=", 1)[0].strip()
+                if key in generated:
+                    updated_lines.append(f"{key}={generated[key]}")
+                    populated_keys.append(key)
+                    continue
+            updated_lines.append(line)
+
+    output_file.write_text("\n".join(updated_lines) + "\n", encoding="utf-8", newline="\n")
+    _emit(
+        f"Created {output_file.name} from {template_file.name} with "
+        f"{len(populated_keys)} generated secret(s) and paired Supabase HS256 JWTs."
+    )
+    _emit("Populated keys: " + ", ".join(populated_keys))
+    _emit(
+        "IMPORTANT: Back up .env in a password manager before first boot. "
+        "Do NOT rotate immutable secrets after databases are initialized."
+    )
+    return populated_keys
 
 
 def validate_env_file(environment: str = "private", env_path: Path | str = ".env") -> None:
@@ -704,6 +893,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pull latest container images before restarting the stack",
     )
     parser.add_argument(
+        "--init-env",
+        action="store_true",
+        help="Create .env from .env.example with fresh secrets and paired Supabase JWTs (refuses to overwrite existing .env or initialized data)",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Validate .env, SearXNG settings, and host prerequisites without cloning or starting containers",
@@ -713,7 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """
-    Run preflight checks or bootstrap the unified ``localai`` Docker Compose stack.
+    Initialize ``.env``, run preflight checks, or bootstrap the unified ``localai`` stack.
 
     Args:
         argv: Optional argument list; defaults to ``sys.argv[1:]``.
@@ -723,6 +917,15 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.init_env:
+        init_env_file()
+        if not args.check:
+            _emit(
+                f"Next step: review optional settings in .env, then run "
+                f"'python start_services.py --profile {args.profile} --check'."
+            )
+            return 0
 
     if args.check:
         run_preflight_checks(environment=args.environment)

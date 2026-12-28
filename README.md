@@ -4,6 +4,7 @@ Docker Compose (`-p localai`) stack bundling local LLM inference (**Ollama**), a
 
 Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packaged/) and [n8n-io/self-hosted-ai-starter-kit](https://github.com/n8n-io/self-hosted-ai-starter-kit).
 
+- **Step-by-step setup tutorial**: [docs/setup-tutorial.md](docs/setup-tutorial.md)
 - **Architecture & runbook**: [docs/codebase-map/INDEX.md](docs/codebase-map/INDEX.md)
 - **Windows WSL 2 memory example**: [docs/.wslconfig.example](docs/.wslconfig.example)
 
