@@ -9,7 +9,7 @@ sequenceDiagram
   participant DB as SQLite (bifrost_data: config.db / logs.db)
   participant OL as ollama (:11434)
   participant EXT as External Cloud Providers
-  participant LF as langfuse-web (:3000/api/public/otel)
+  participant LF as langfuse-web (:3000/api/public/otel/v1/traces)
 
   Client->>BF: POST http://bifrost:4000/v1/chat/completions
   BF->>DB: Read provider config/keys & write request log
@@ -39,7 +39,7 @@ sequenceDiagram
 3. Mounts (`174-177`): persistent volume `bifrost_data:/app/data`, read-only `./bifrost/config.json:/app/data/config.json:ro`, and read-only `./bifrost:/app/bifrost:ro`.
 4. `bifrost/config.json:3-16` enables SQLite persistence at `/app/data/config.db` (`config_store`) and `/app/data/logs.db` (`logs_store`).
 5. `bifrost/config.json:17-31` registers provider `ollama` at `http://ollama:11434` (`allow_private_network: true`) with wildcard key entry `local-ollama` (`models: ["*"]`, `weight: 1.0`, empty key value).
-6. `bifrost/config.json:32-49` defines the `otel` plugin with `enabled: false`, `service_name: "bifrost-gateway"`, `collector_url: "http://langfuse-web:3000/api/public/otel"`, `traces_enabled: true`, `trace_type: "genai_extension"`, `protocol: "http"`, headers `Authorization: "env.BIFROST_LANGFUSE_BEARER"`, `langfuse-project-id: "env.BIFROST_LANGFUSE_PUBLIC_KEY"`, and `x-langfuse-ingestion-version: "4"`.
+6. `bifrost/config.json:32-49` defines the `otel` plugin with `enabled: false`, `service_name: "bifrost-gateway"`, `collector_url: "http://langfuse-web:3000/api/public/otel/v1/traces"`, `traces_enabled: true`, `trace_type: "genai_extension"`, `protocol: "http"`, headers `Authorization: "env.BIFROST_LANGFUSE_BEARER"`, `langfuse-project-id: "env.BIFROST_LANGFUSE_PUBLIC_KEY"`, and `x-langfuse-ingestion-version: "4"`.
 7. **INFERRED**: Client requests to `/v1/*` are routed by Bifrost to Ollama or UI-configured cloud providers and logged into `logs.db`; running `python start_services.py --apply-langfuse` validates raw Langfuse v4 keys in `.env`, flips `otel.enabled` in `bifrost/config.json`, and recreates only `bifrost` so it exports OTel spans to Langfuse v4 with zero Base64 conversion.
 8. `manage_services.py:115` lists `"bifrost"` in `EXCLUDED_SHARED_CONTAINERS`, preventing optional-group stops from shutting down the gateway.
 

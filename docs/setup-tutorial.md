@@ -564,7 +564,7 @@ Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), st
 1. Open `http://localhost:4000`.
 2. **Verify Pre-Wired Ollama Provider**:
    - Open **Providers** and confirm `ollama` is already configured (seeded from [`bifrost/config.json`](../bifrost/config.json)) pointing to `http://ollama:11434` with wildcard models `["*"]`.
-3. **Add Cloud Providers (Optional)**:
+3. **Add Cloud Providers (Required)**:
    - Add API keys for any external providers you use (OpenAI, Anthropic, Google Gemini, OpenRouter, etc.). They are stored encrypted in `bifrost_data/config.db` using `BIFROST_ENCRYPTION_KEY`.
 4. **Create Virtual Keys**:
    - Go to **Virtual Keys** and create dedicated keys for each client app (e.g., `open-webui`, `n8n`), assigning allowed providers/models and optional budgets or rate limits.

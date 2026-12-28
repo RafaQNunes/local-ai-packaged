@@ -115,7 +115,7 @@ def test_bifrost_config_json_structure() -> None:
     otel_plugins = [plugin for plugin in data["plugins"] if plugin.get("name") == "otel"]
     assert len(otel_plugins) == 1
     otel_config = otel_plugins[0]["config"]
-    assert otel_config["collector_url"] == "http://langfuse-web:3000/api/public/otel"
+    assert otel_config["collector_url"] == "http://langfuse-web:3000/api/public/otel/v1/traces"
     assert otel_config["protocol"] == "http"
     assert otel_config["headers"]["Authorization"] == "env.BIFROST_LANGFUSE_BEARER"
     assert otel_config["headers"]["langfuse-project-id"] == "env.BIFROST_LANGFUSE_PUBLIC_KEY"
@@ -246,7 +246,12 @@ def test_validate_env_file_warns_without_leaking_values(
     assert bad_raw_secret not in stdout
 
 
-def _write_sample_bifrost_config(repo_root: Path, *, otel_enabled: bool = False) -> Path:
+def _write_sample_bifrost_config(
+    repo_root: Path,
+    *,
+    otel_enabled: bool = False,
+    collector_url: str = "http://langfuse-web:3000/api/public/otel/v1/traces",
+) -> Path:
     """Create a minimal Bifrost config.json under ``repo_root`` for isolated tests."""
     config_path = repo_root / "bifrost" / "config.json"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -256,7 +261,7 @@ def _write_sample_bifrost_config(repo_root: Path, *, otel_enabled: bool = False)
                 "name": "otel",
                 "enabled": otel_enabled,
                 "config": {
-                    "collector_url": "http://langfuse-web:3000/api/public/otel",
+                    "collector_url": collector_url,
                     "headers": {
                         "Authorization": "env.BIFROST_LANGFUSE_BEARER",
                         "langfuse-project-id": "env.BIFROST_LANGFUSE_PUBLIC_KEY",
@@ -437,6 +442,43 @@ def test_apply_bifrost_langfuse_config_handles_dry_run_and_offline_docker(
     assert rc_offline == 0
     assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is True
     assert "Docker daemon is not running" in capsys.readouterr().out
+
+
+def test_set_bifrost_otel_enabled_upgrades_legacy_collector_url(tmp_path: Path) -> None:
+    """Legacy /api/public/otel collector_url must be upgraded to /api/public/otel/v1/traces."""
+    config_path = _write_sample_bifrost_config(
+        tmp_path,
+        otel_enabled=True,
+        collector_url="http://langfuse-web:3000/api/public/otel",
+    )
+
+    assert (
+        start_services.set_bifrost_otel_enabled(
+            config_path, enabled=True, dry_run=True, repo_root=tmp_path
+        )
+        is True
+    )
+    assert (
+        start_services.get_bifrost_otel_collector_url(config_path, repo_root=tmp_path)
+        == "http://langfuse-web:3000/api/public/otel"
+    )
+
+    assert (
+        start_services.set_bifrost_otel_enabled(
+            config_path, enabled=True, dry_run=False, repo_root=tmp_path
+        )
+        is True
+    )
+    assert (
+        start_services.get_bifrost_otel_collector_url(config_path, repo_root=tmp_path)
+        == "http://langfuse-web:3000/api/public/otel/v1/traces"
+    )
+    assert (
+        start_services.set_bifrost_otel_enabled(
+            config_path, enabled=True, dry_run=False, repo_root=tmp_path
+        )
+        is False
+    )
 
 
 def test_main_rejects_dry_run_without_apply_langfuse(

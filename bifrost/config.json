@@ -36,7 +36,7 @@
       "enabled": true,
       "config": {
         "service_name": "bifrost-gateway",
-        "collector_url": "http://langfuse-web:3000/api/public/otel",
+        "collector_url": "http://langfuse-web:3000/api/public/otel/v1/traces",
         "traces_enabled": true,
         "trace_type": "genai_extension",
         "protocol": "http",

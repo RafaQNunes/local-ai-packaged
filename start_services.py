@@ -305,6 +305,64 @@ def get_bifrost_otel_enabled(
     return None
 
 
+def get_bifrost_otel_collector_url(
+    config_path: Path | str = "bifrost/config.json",
+    *,
+    repo_root: Path | None = None,
+) -> str | None:
+    """
+    Read the ``collector_url`` of the ``otel`` plugin in ``bifrost/config.json``.
+
+    Args:
+        config_path: Path to Bifrost's ``config.json``.
+        repo_root: Allowed repository root directory.
+
+    Returns:
+        Configured collector URL string when present, or ``None`` if unavailable.
+
+    """
+    try:
+        resolved = _resolve_repo_file(config_path, repo_root=repo_root)
+        if not resolved.exists():
+            return None
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+    plugins = data.get("plugins")
+    if not isinstance(plugins, list):
+        return None
+    for plugin in plugins:
+        if isinstance(plugin, dict) and plugin.get("name") == "otel":
+            plugin_cfg = plugin.get("config")
+            if isinstance(plugin_cfg, dict):
+                raw_url = plugin_cfg.get("collector_url")
+                if isinstance(raw_url, str):
+                    return raw_url.strip()
+    return None
+
+
+def _normalize_langfuse_otel_collector_url(url: str) -> str:
+    """
+    Ensure a Langfuse OTel HTTP ``collector_url`` includes the required ``/v1/traces`` suffix.
+
+    Bifrost's HTTP OTel exporter POSTs directly to ``collector_url`` without appending
+    ``/v1/traces``, whereas Langfuse v4 serves OTLP trace ingestion at
+    ``/api/public/otel/v1/traces``.
+
+    Args:
+        url: Existing ``collector_url`` string from ``bifrost/config.json``.
+
+    Returns:
+        Normalized collector URL with ``/v1/traces`` appended when targeting ``/api/public/otel``.
+
+    """
+    stripped = url.strip().rstrip("/")
+    if stripped.endswith("/api/public/otel"):
+        return f"{stripped}/v1/traces"
+    return url
+
+
 def set_bifrost_otel_enabled(
     config_path: Path | str = "bifrost/config.json",
     *,
@@ -313,20 +371,21 @@ def set_bifrost_otel_enabled(
     repo_root: Path | None = None,
 ) -> bool:
     """
-    Set the ``enabled`` flag of the ``otel`` plugin in ``bifrost/config.json``.
+    Sync the ``otel`` plugin ``enabled`` flag and Langfuse trace endpoint in ``bifrost/config.json``.
 
     Args:
         config_path: Path to Bifrost's ``config.json``.
         enabled: Desired boolean value for ``otel.enabled``.
-        dry_run: When ``True``, log the planned change without writing to disk.
+        dry_run: When ``True``, log planned changes without writing to disk.
         repo_root: Allowed repository root directory.
 
     Returns:
-        ``True`` if the flag changed (or would change in ``dry_run`` mode), else ``False``.
+        ``True`` if ``bifrost/config.json`` changed (or would change in ``dry_run`` mode), else ``False``.
 
     Raises:
         FileNotFoundError: If ``config_path`` does not exist.
         ValueError: If ``config_path`` escapes the repo or lacks an ``otel`` plugin entry.
+
     """
     resolved = _resolve_repo_file(config_path, repo_root=repo_root)
     if not resolved.exists():
@@ -346,15 +405,32 @@ def set_bifrost_otel_enabled(
     if target_plugin is None:
         raise ValueError(f"Could not find 'otel' plugin entry in {resolved}.")
 
-    current = bool(target_plugin.get("enabled", False))
-    if current == enabled:
+    current_enabled = bool(target_plugin.get("enabled", False))
+    enabled_changed = current_enabled != enabled
+
+    plugin_cfg = target_plugin.get("config")
+    url_changed = False
+    normalized_url = ""
+    if isinstance(plugin_cfg, dict) and isinstance(plugin_cfg.get("collector_url"), str):
+        current_url = str(plugin_cfg["collector_url"])
+        normalized_url = _normalize_langfuse_otel_collector_url(current_url)
+        url_changed = normalized_url != current_url
+
+    if not enabled_changed and not url_changed:
         return False
 
     if dry_run:
-        _emit(f"[dry-run] Would set otel.enabled={str(enabled).lower()} in {resolved}.")
+        if enabled_changed:
+            _emit(f"[dry-run] Would set otel.enabled={str(enabled).lower()} in {resolved}.")
+        if url_changed:
+            _emit(
+                f"[dry-run] Would update otel.config.collector_url={normalized_url} in {resolved}."
+            )
         return True
 
     target_plugin["enabled"] = enabled
+    if url_changed and isinstance(plugin_cfg, dict):
+        plugin_cfg["collector_url"] = normalized_url
     resolved.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     return True
 
@@ -1121,6 +1197,13 @@ def run_preflight_checks(environment: str = "private") -> None:
             "Warning: Valid BIFROST_LANGFUSE_PUBLIC_KEY and BIFROST_LANGFUSE_SECRET_KEY are set "
             "in .env, but bifrost/config.json has otel.enabled=false. "
             "Run 'python start_services.py --apply-langfuse' to enable Bifrost OTel."
+        )
+
+    collector_url = get_bifrost_otel_collector_url()
+    if collector_url and _normalize_langfuse_otel_collector_url(collector_url) != collector_url:
+        _emit(
+            "Warning: bifrost/config.json has otel.config.collector_url missing '/v1/traces' "
+            f"({collector_url}). Run 'python start_services.py --apply-langfuse' to fix it."
         )
 
     git_path = shutil.which("git")
