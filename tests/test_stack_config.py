@@ -85,6 +85,12 @@ def test_docker_compose_invariants() -> None:
     assert "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}" not in text
     assert "    - CUDA_VISIBLE_DEVICES\n" in text
     assert "host.docker.internal,ollama,bifrost" in text
+    assert "BIFROST_LANGFUSE_AUTH" not in text
+    assert "BIFROST_LANGFUSE_PUBLIC_KEY=${BIFROST_LANGFUSE_PUBLIC_KEY:-}" in text
+    assert (
+        "BIFROST_LANGFUSE_BEARER=${BIFROST_LANGFUSE_SECRET_KEY:+Bearer }${BIFROST_LANGFUSE_SECRET_KEY:-}"
+        in text
+    )
 
     assert "GRANIAN_WORKERS=${SEARXNG_GRANIAN_WORKERS:-1}" in text
     assert "GRANIAN_BLOCKING_THREADS=${SEARXNG_GRANIAN_BLOCKING_THREADS:-4}" in text
@@ -111,7 +117,8 @@ def test_bifrost_config_json_structure() -> None:
     otel_config = otel_plugins[0]["config"]
     assert otel_config["collector_url"] == "http://langfuse-web:3000/api/public/otel"
     assert otel_config["protocol"] == "http"
-    assert otel_config["headers"]["Authorization"] == "env.BIFROST_LANGFUSE_AUTH"
+    assert otel_config["headers"]["Authorization"] == "env.BIFROST_LANGFUSE_BEARER"
+    assert otel_config["headers"]["langfuse-project-id"] == "env.BIFROST_LANGFUSE_PUBLIC_KEY"
     assert otel_config["headers"]["x-langfuse-ingestion-version"] == "4"
 
 
@@ -149,9 +156,12 @@ def test_env_example_consistency() -> None:
     assert "Bifropst" not in text
     assert 'LANGFUSE_SECRET_KEY="pk-lf-' not in text
     assert 'LANGFUSE_PUBLIC_KEY="sk-lf-' not in text
-    assert "BIFROST_LANGFUSE_AUTH=\n" in text
+    assert "BIFROST_LANGFUSE_AUTH" not in text
+    assert "BIFROST_LANGFUSE_PUBLIC_KEY=\n" in text
+    assert "BIFROST_LANGFUSE_SECRET_KEY=\n" in text
+    assert "--apply-langfuse" in text
     assert "<some-key>" not in text
-    assert "# CUDA_VISIBLE_DEVICES=0,1\n" in text
+    assert "# CUDA_VISIBLE_DEVICES=0\n" in text
     assert "\nCUDA_VISIBLE_DEVICES=" not in text
     assert "API_EXTERNAL_URL=http://localhost:8000/auth/v1\n" in text
     assert "PGRST_DB_SCHEMAS=public,graphql_public\n" in text
@@ -163,28 +173,34 @@ def test_env_example_consistency() -> None:
 
 
 @pytest.mark.parametrize(
-    ("raw_value", "expect_warning"),
+    ("public_key", "secret_key", "expect_error"),
     [
-        ("", False),
-        ("Basic <some-key>", True),
-        ("Bearer abc", True),
-        ("Basic !!!not-base64!!!", True),
-        ("Basic " + base64.b64encode(b"no-colon-here").decode("ascii"), True),
-        (
-            "Basic " + base64.b64encode(b"cmy4e94o30009uh07bfrci7dd:sk-lf-secret").decode("ascii"),
-            True,
-        ),
-        ("Basic " + base64.b64encode(b"pk-lf-valid:wrong-secret").decode("ascii"), True),
-        ("Basic " + base64.b64encode(b"pk-lf-valid:sk-lf-valid").decode("ascii"), False),
+        ("", "", False),
+        ("cmy4e94o30009uh07bfrci7dd", "sk-lf-valid-secret-1234", False),
+        ("pk-lf-legacy-project", "sk-lf-valid-secret-1234", False),
+        ("cmy4e94o30009uh07bfrci7dd", "", True),
+        ("", "sk-lf-valid-secret-1234", True),
+        ("sk-lf-swapped-public", "sk-lf-valid-secret-1234", True),
+        ("cmy4e94o30009uh07bfrci7dd", "wrong-secret-prefix", True),
+        ("<your-project-id>", "sk-lf-valid-secret-1234", True),
+        ("cmy4e94o30009uh07bfrci7dd", "sk-lf-xxxxx", True),
+        ("cmy4:bad", "sk-lf-valid-secret-1234", True),
+        ("cmy4e94o30009uh07bfrci7dd", "sk-lf-with space", True),
     ],
 )
-def test_validate_bifrost_langfuse_auth_cases(raw_value: str, expect_warning: bool) -> None:
-    """Bifrost Langfuse Basic auth validation must enforce pk-lf:sk-lf without leaking secrets."""
-    warning = start_services.validate_bifrost_langfuse_auth(raw_value)
-    assert (warning is not None) is expect_warning
-    if warning is not None:
-        assert "sk-lf-secret" not in warning
-        assert "cmy4e94o30009uh07bfrci7dd" not in warning
+def test_validate_langfuse_key_pair_cases(
+    public_key: str,
+    secret_key: str,
+    expect_error: bool,
+) -> None:
+    """Raw Langfuse v4 key-pair validation must accept non-pk-lf IDs and never leak secrets."""
+    message = start_services.validate_langfuse_key_pair(public_key, secret_key)
+    assert (message is not None) is expect_error
+    if message is not None:
+        if len(secret_key) >= 8:
+            assert secret_key not in message
+        if len(public_key) >= 8:
+            assert public_key not in message
 
 
 def test_validate_env_file_rejects_empty_cuda_visible_devices(tmp_path: Path) -> None:
@@ -201,14 +217,18 @@ def test_validate_env_file_warns_without_leaking_values(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Placeholder secrets and bad tracing headers should emit warnings without echoing values."""
+    """Placeholder secrets, legacy auth, and bad raw keys should warn without echoing values."""
     secret_marker = "cmy4e94o30009uh07bfrci7dd:sk-lf-never-print-me"
     bad_auth = "Basic " + base64.b64encode(secret_marker.encode("utf-8")).decode("ascii")
+    bad_raw_secret = "wrong-raw-secret-never-print"
     env_file = tmp_path / ".env"
     env_file.write_text(
         _valid_env_text(
             REALTIME_DB_ENC_KEY="supabaserealtime",
             BIFROST_LANGFUSE_AUTH=bad_auth,
+            BIFROST_LANGFUSE_PUBLIC_KEY="cmy4e94o30009uh07bfrci7dd",
+            BIFROST_LANGFUSE_SECRET_KEY=bad_raw_secret,
+            LANGFLOW_LANGFUSE_PUBLIC_KEY="cmy4e94o30009uh07bfrci7dd",
             LANGFUSE_BASE_URL="http://localhost:3000",
         ),
         encoding="utf-8",
@@ -218,9 +238,214 @@ def test_validate_env_file_warns_without_leaking_values(
     stdout = capsys.readouterr().out
     assert "REALTIME_DB_ENC_KEY" in stdout
     assert "BIFROST_LANGFUSE_AUTH" in stdout
+    assert "BIFROST_LANGFUSE_SECRET_KEY" in stdout
+    assert "LANGFLOW_LANGFUSE_PUBLIC_KEY" in stdout
     assert "LANGFUSE_BASE_URL" in stdout
     assert "sk-lf-never-print-me" not in stdout
     assert bad_auth not in stdout
+    assert bad_raw_secret not in stdout
+
+
+def _write_sample_bifrost_config(repo_root: Path, *, otel_enabled: bool = False) -> Path:
+    """Create a minimal Bifrost config.json under ``repo_root`` for isolated tests."""
+    config_path = repo_root / "bifrost" / "config.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "plugins": [
+            {
+                "name": "otel",
+                "enabled": otel_enabled,
+                "config": {
+                    "collector_url": "http://langfuse-web:3000/api/public/otel",
+                    "headers": {
+                        "Authorization": "env.BIFROST_LANGFUSE_BEARER",
+                        "langfuse-project-id": "env.BIFROST_LANGFUSE_PUBLIC_KEY",
+                        "x-langfuse-ingestion-version": "4",
+                    },
+                },
+            }
+        ]
+    }
+    config_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return config_path
+
+
+def test_resolve_repo_file_rejects_escape(tmp_path: Path) -> None:
+    """_resolve_repo_file must reject paths escaping repo_root."""
+    outside = tmp_path.parent / "outside.json"
+    with pytest.raises(ValueError, match="outside repository root"):
+        start_services._resolve_repo_file(outside, repo_root=tmp_path)
+
+
+def test_set_bifrost_otel_enabled_toggles_and_respects_dry_run(tmp_path: Path) -> None:
+    """set_bifrost_otel_enabled should skip writes in dry_run mode and persist toggles otherwise."""
+    config_path = _write_sample_bifrost_config(tmp_path, otel_enabled=False)
+
+    assert (
+        start_services.set_bifrost_otel_enabled(
+            config_path, enabled=True, dry_run=True, repo_root=tmp_path
+        )
+        is True
+    )
+    assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is False
+
+    assert (
+        start_services.set_bifrost_otel_enabled(
+            config_path, enabled=True, dry_run=False, repo_root=tmp_path
+        )
+        is True
+    )
+    assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is True
+    assert (
+        start_services.set_bifrost_otel_enabled(
+            config_path, enabled=True, dry_run=False, repo_root=tmp_path
+        )
+        is False
+    )
+
+
+def test_apply_bifrost_langfuse_config_enables_and_recreates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Valid raw v4 keys must enable otel and recreate only the bifrost container."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        _valid_env_text(
+            BIFROST_LANGFUSE_PUBLIC_KEY="cmy4e94o30009uh07bfrci7dd",
+            BIFROST_LANGFUSE_SECRET_KEY="sk-lf-valid-secret-key-9999",
+        ),
+        encoding="utf-8",
+    )
+    config_path = _write_sample_bifrost_config(tmp_path, otel_enabled=False)
+    captured_cmds: list[list[str]] = []
+
+    monkeypatch.setattr(start_services, "_is_docker_daemon_running", lambda: True)
+    monkeypatch.setattr(start_services, "_container_exists", lambda name: name == "bifrost")
+    monkeypatch.setattr(start_services, "_is_container_running", lambda name: False)
+    monkeypatch.setattr(
+        start_services,
+        "run_command",
+        lambda cmd, cwd=None, check=True: captured_cmds.append(cmd),
+    )
+
+    rc = start_services.apply_bifrost_langfuse_config(
+        environment="private",
+        env_path=env_file,
+        config_path=config_path,
+        recreate_container=True,
+        repo_root=tmp_path,
+    )
+    assert rc == 0
+    assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is True
+    assert len(captured_cmds) == 1
+    assert captured_cmds[0][-5:] == ["up", "-d", "--no-deps", "--force-recreate", "bifrost"]
+    stdout = capsys.readouterr().out
+    assert "langfuse-web is not currently running" in stdout
+    assert "sk-lf-valid-secret-key-9999" not in stdout
+
+
+def test_apply_bifrost_langfuse_config_disables_when_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clearing both raw keys must flip otel.enabled back to false."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        _valid_env_text(
+            BIFROST_LANGFUSE_PUBLIC_KEY="",
+            BIFROST_LANGFUSE_SECRET_KEY="",
+        ),
+        encoding="utf-8",
+    )
+    config_path = _write_sample_bifrost_config(tmp_path, otel_enabled=True)
+    monkeypatch.setattr(start_services, "_is_docker_daemon_running", lambda: False)
+
+    rc = start_services.apply_bifrost_langfuse_config(
+        environment="private",
+        env_path=env_file,
+        config_path=config_path,
+        recreate_container=True,
+        repo_root=tmp_path,
+    )
+    assert rc == 0
+    assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is False
+
+
+def test_apply_bifrost_langfuse_config_rejects_partial_or_invalid_keys(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Partial or invalid keys must fail fast with exit code 1 and leave config untouched."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        _valid_env_text(BIFROST_LANGFUSE_PUBLIC_KEY="cmy4e94o30009uh07bfrci7dd"),
+        encoding="utf-8",
+    )
+    config_path = _write_sample_bifrost_config(tmp_path, otel_enabled=False)
+
+    rc = start_services.apply_bifrost_langfuse_config(
+        environment="private",
+        env_path=env_file,
+        config_path=config_path,
+        recreate_container=True,
+        repo_root=tmp_path,
+    )
+    assert rc == 1
+    assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is False
+    assert "must be set together" in capsys.readouterr().err
+
+
+def test_apply_bifrost_langfuse_config_handles_dry_run_and_offline_docker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """dry_run must avoid file writes and container calls while printing planned actions."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        _valid_env_text(
+            BIFROST_LANGFUSE_PUBLIC_KEY="cmy4e94o30009uh07bfrci7dd",
+            BIFROST_LANGFUSE_SECRET_KEY="sk-lf-valid-secret-key-9999",
+        ),
+        encoding="utf-8",
+    )
+    config_path = _write_sample_bifrost_config(tmp_path, otel_enabled=False)
+
+    rc_dry = start_services.apply_bifrost_langfuse_config(
+        environment="private",
+        env_path=env_file,
+        config_path=config_path,
+        recreate_container=True,
+        dry_run=True,
+        repo_root=tmp_path,
+    )
+    assert rc_dry == 0
+    assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is False
+    assert "[dry-run] Would run:" in capsys.readouterr().out
+
+    monkeypatch.setattr(start_services, "_is_docker_daemon_running", lambda: False)
+    rc_offline = start_services.apply_bifrost_langfuse_config(
+        environment="private",
+        env_path=env_file,
+        config_path=config_path,
+        recreate_container=True,
+        dry_run=False,
+        repo_root=tmp_path,
+    )
+    assert rc_offline == 0
+    assert start_services.get_bifrost_otel_enabled(config_path, repo_root=tmp_path) is True
+    assert "Docker daemon is not running" in capsys.readouterr().out
+
+
+def test_main_rejects_dry_run_without_apply_langfuse(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--dry-run without --apply-langfuse must fail fast with exit code 1."""
+    rc = start_services.main(["--dry-run"])
+    assert rc == 1
+    assert "--dry-run is only supported together with --apply-langfuse" in capsys.readouterr().err
 
 
 def test_check_supabase_env_sync_ignores_optional_override_keys(tmp_path: Path) -> None:

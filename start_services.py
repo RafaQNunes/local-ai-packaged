@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import binascii
 import hashlib
 import hmac
 import json
@@ -79,6 +78,17 @@ PUBLIC_HOSTNAME_KEYS: tuple[str, ...] = (
 COMPOSE_VAR_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+)(?::[-+?][^}]*)?\}")
 COMPOSE_BARE_ENV_PATTERN = re.compile(r"^\s*-\s+([A-Z][A-Z0-9_]+)\s*$", re.MULTILINE)
 HEX_64_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
+LANGFUSE_PUBLIC_KEY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{3,127}")
+LANGFUSE_SECRET_KEY_PATTERN = re.compile(r"sk-lf-[A-Za-z0-9._-]{4,128}")
+LANGFUSE_KEY_PLACEHOLDERS: tuple[str, ...] = (
+    "<your-project-id>",
+    "<generate-your-own>",
+    "<some-key>",
+    "your_public_key",
+    "your_secret_key",
+    "pk-lf-xxxxx",
+    "sk-lf-xxxxx",
+)
 
 
 def _emit(message: str) -> None:
@@ -166,49 +176,345 @@ def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
     return values
 
 
-def validate_bifrost_langfuse_auth(value: str) -> str | None:
+def validate_langfuse_key_pair(
+    public_key: str,
+    secret_key: str,
+    *,
+    env_prefix: str = "BIFROST_LANGFUSE",
+) -> str | None:
     """
-    Validate the structure of ``BIFROST_LANGFUSE_AUTH`` without exposing secrets.
+    Validate a raw Langfuse v4 public/secret key pair without exposing secret values.
+
+    Accepts both Langfuse v4 non-``pk-lf-`` project IDs (e.g., 25-character CUIDs)
+    and legacy/headless-init ``pk-lf-...`` public keys, while requiring ``sk-lf-...``
+    for the secret key.
 
     Args:
-        value: Raw ``BIFROST_LANGFUSE_AUTH`` value from ``.env``.
+        public_key: Raw public key / project ID value from ``.env``.
+        secret_key: Raw secret key value from ``.env``.
+        env_prefix: Environment variable prefix used in diagnostic messages
+            (e.g., ``BIFROST_LANGFUSE`` or ``LANGFLOW_LANGFUSE``).
 
     Returns:
-        Warning message if invalid, or ``None`` when empty or structurally valid.
+        Warning/error message if invalid, or ``None`` when both are empty or valid.
     """
-    stripped = value.strip()
-    if not stripped:
+    public_var = f"{env_prefix}_PUBLIC_KEY"
+    secret_var = f"{env_prefix}_SECRET_KEY"
+    pub = public_key.strip()
+    sec = secret_key.strip()
+    if not pub and not sec:
         return None
-    if "<some-key>" in stripped:
+    if bool(pub) != bool(sec):
         return (
-            "Warning: BIFROST_LANGFUSE_AUTH still uses the example placeholder; "
-            "clear it or set 'Basic <base64(pk-lf-...:sk-lf-...)>' before enabling Bifrost OTel."
+            f"Both {public_var} and {secret_var} must be set together "
+            "(or leave both empty to disable tracing)."
         )
-    if not stripped.startswith("Basic "):
+
+    for var_name, value in ((public_var, pub), (secret_var, sec)):
+        lowered = value.lower()
+        if any(marker in lowered for marker in LANGFUSE_KEY_PLACEHOLDERS):
+            return (
+                f"{var_name} still uses an example placeholder; paste your real key "
+                "from Langfuse Settings -> API Keys."
+            )
+        if any(ch.isspace() or ch in "\"':" for ch in value):
+            return (
+                f"{var_name} contains unsupported whitespace, quotes, or ':'; "
+                "paste only the raw key value."
+            )
+
+    if pub.startswith("sk-lf-"):
         return (
-            "Warning: BIFROST_LANGFUSE_AUTH should start with 'Basic ' followed by "
-            "base64('pk-lf-...:sk-lf-...')."
+            f"{public_var} starts with 'sk-lf-'; it looks like a secret key. "
+            f"Swap {public_var} and {secret_var}."
         )
-    token = stripped[len("Basic ") :].strip()
-    try:
-        decoded = base64.b64decode(token, validate=True).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError):
+    if not LANGFUSE_PUBLIC_KEY_PATTERN.fullmatch(pub):
         return (
-            "Warning: BIFROST_LANGFUSE_AUTH is not valid base64 UTF-8; "
-            "expected base64('pk-lf-...:sk-lf-...')."
+            f"{public_var} has an unexpected format; paste your raw Langfuse "
+            "public key / project ID from Settings -> API Keys."
         )
-    if ":" not in decoded:
+    if not LANGFUSE_SECRET_KEY_PATTERN.fullmatch(sec):
         return (
-            "Warning: BIFROST_LANGFUSE_AUTH decoded value is missing ':'; "
-            "expected 'pk-lf-...:sk-lf-...'."
-        )
-    public_key, secret_key = decoded.split(":", 1)
-    if not public_key.startswith("pk-lf-") or not secret_key.startswith("sk-lf-"):
-        return (
-            "Warning: BIFROST_LANGFUSE_AUTH does not decode to 'pk-lf-...:sk-lf-...'; "
-            "regenerate it from Langfuse Project Settings -> API Keys before enabling Bifrost OTel."
+            f"{secret_var} must start with 'sk-lf-' (paste your raw Langfuse secret key "
+            "from Settings -> API Keys)."
         )
     return None
+
+
+def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
+    """
+    Resolve a repository-local file path and reject symlinks, junctions, or escapes.
+
+    Args:
+        path: Target file path (absolute or relative to ``repo_root``).
+        repo_root: Allowed repository root directory (defaults to the script directory).
+
+    Returns:
+        Resolved ``Path`` inside ``repo_root``.
+
+    Raises:
+        ValueError: If the path traverses a symlink/junction or resolves outside ``repo_root``.
+    """
+    root = (Path(__file__).resolve().parent if repo_root is None else Path(repo_root)).resolve()
+    candidate = Path(path)
+    raw_path = candidate if candidate.is_absolute() else root / candidate
+
+    for part in (raw_path, *raw_path.parents):
+        if part == root or part == part.parent:
+            break
+        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
+            raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
+
+    resolved = raw_path.resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"Refusing to access path outside repository root: {resolved}") from exc
+    return resolved
+
+
+def get_bifrost_otel_enabled(
+    config_path: Path | str = "bifrost/config.json",
+    *,
+    repo_root: Path | None = None,
+) -> bool | None:
+    """
+    Read the current ``enabled`` flag of the ``otel`` plugin in ``bifrost/config.json``.
+
+    Args:
+        config_path: Path to Bifrost's ``config.json``.
+        repo_root: Allowed repository root directory.
+
+    Returns:
+        Boolean enabled state when present, or ``None`` if unavailable or missing.
+    """
+    try:
+        resolved = _resolve_repo_file(config_path, repo_root=repo_root)
+        if not resolved.exists():
+            return None
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+    plugins = data.get("plugins")
+    if not isinstance(plugins, list):
+        return None
+    for plugin in plugins:
+        if isinstance(plugin, dict) and plugin.get("name") == "otel":
+            return bool(plugin.get("enabled", False))
+    return None
+
+
+def set_bifrost_otel_enabled(
+    config_path: Path | str = "bifrost/config.json",
+    *,
+    enabled: bool,
+    dry_run: bool = False,
+    repo_root: Path | None = None,
+) -> bool:
+    """
+    Set the ``enabled`` flag of the ``otel`` plugin in ``bifrost/config.json``.
+
+    Args:
+        config_path: Path to Bifrost's ``config.json``.
+        enabled: Desired boolean value for ``otel.enabled``.
+        dry_run: When ``True``, log the planned change without writing to disk.
+        repo_root: Allowed repository root directory.
+
+    Returns:
+        ``True`` if the flag changed (or would change in ``dry_run`` mode), else ``False``.
+
+    Raises:
+        FileNotFoundError: If ``config_path`` does not exist.
+        ValueError: If ``config_path`` escapes the repo or lacks an ``otel`` plugin entry.
+    """
+    resolved = _resolve_repo_file(config_path, repo_root=repo_root)
+    if not resolved.exists():
+        raise FileNotFoundError(f"Bifrost config not found at {resolved}.")
+
+    data = json.loads(resolved.read_text(encoding="utf-8"))
+    plugins = data.get("plugins")
+    if not isinstance(plugins, list):
+        raise ValueError(f"Invalid 'plugins' list in {resolved}.")
+
+    target_plugin: dict[str, object] | None = None
+    for plugin in plugins:
+        if isinstance(plugin, dict) and plugin.get("name") == "otel":
+            target_plugin = plugin
+            break
+
+    if target_plugin is None:
+        raise ValueError(f"Could not find 'otel' plugin entry in {resolved}.")
+
+    current = bool(target_plugin.get("enabled", False))
+    if current == enabled:
+        return False
+
+    if dry_run:
+        _emit(f"[dry-run] Would set otel.enabled={str(enabled).lower()} in {resolved}.")
+        return True
+
+    target_plugin["enabled"] = enabled
+    resolved.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return True
+
+
+def _is_docker_daemon_running() -> bool:
+    """Return ``True`` when the Docker daemon responds to ``docker info``."""
+    try:
+        result = subprocess.run(
+            ["docker", "info"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=15,
+        )
+        return result.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def _container_exists(container_name: str) -> bool:
+    """Return ``True`` when a Docker container with ``container_name`` exists."""
+    try:
+        result = subprocess.run(
+            ["docker", "container", "inspect", container_name],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=15,
+        )
+        return result.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def _is_container_running(container_name: str) -> bool:
+    """Return ``True`` when ``container_name`` exists and is currently running."""
+    try:
+        result = subprocess.run(
+            ["docker", "container", "inspect", "-f", "{{.State.Running}}", container_name],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=15,
+        )
+        return result.returncode == 0 and result.stdout.strip().lower() == "true"
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def apply_bifrost_langfuse_config(
+    *,
+    environment: str = "private",
+    env_path: Path | str = ".env",
+    config_path: Path | str = "bifrost/config.json",
+    recreate_container: bool = True,
+    dry_run: bool = False,
+    repo_root: Path | None = None,
+) -> int:
+    """
+    Sync ``bifrost/config.json`` OTel state with raw Langfuse v4 keys in ``.env``.
+
+    When ``recreate_container`` is ``True`` and Docker/``bifrost`` are available,
+    recreates only the ``bifrost`` container so updated environment variables and
+    ``bifrost/config.json`` take effect without touching other services.
+
+    Args:
+        environment: Target deployment environment (``private`` or ``public``).
+        env_path: Path to root ``.env``.
+        config_path: Path to ``bifrost/config.json``.
+        recreate_container: Recreate ``bifrost`` if running after syncing config.
+        dry_run: Preview actions without modifying files or containers.
+        repo_root: Allowed repository root directory.
+
+    Returns:
+        Exit code (``0`` on success, ``1`` on validation/config error).
+    """
+    try:
+        env_file = _resolve_repo_file(env_path, repo_root=repo_root)
+        config_file = _resolve_repo_file(config_path, repo_root=repo_root)
+    except ValueError as exc:
+        _emit_error(f"Error: {exc}")
+        return 1
+
+    if not env_file.exists():
+        _emit_error(f"Error: {env_file} not found.")
+        return 1
+
+    env = parse_env_file(env_file)
+    if env.get("BIFROST_LANGFUSE_AUTH", "").strip():
+        _emit(
+            "Warning: BIFROST_LANGFUSE_AUTH is deprecated and no longer used; "
+            "replace it with BIFROST_LANGFUSE_PUBLIC_KEY and BIFROST_LANGFUSE_SECRET_KEY."
+        )
+
+    public_key = env.get("BIFROST_LANGFUSE_PUBLIC_KEY", "").strip()
+    secret_key = env.get("BIFROST_LANGFUSE_SECRET_KEY", "").strip()
+    key_error = validate_langfuse_key_pair(public_key, secret_key)
+    if key_error:
+        _emit_error(f"Error: {key_error}")
+        return 1
+
+    desired_enabled = bool(public_key and secret_key)
+    if not config_file.exists() and not recreate_container:
+        return 0
+
+    try:
+        changed = set_bifrost_otel_enabled(
+            config_file,
+            enabled=desired_enabled,
+            dry_run=dry_run,
+            repo_root=repo_root,
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        _emit_error(f"Error: Failed to update Bifrost OTel config: {exc}")
+        return 1
+
+    state_label = "enabled" if desired_enabled else "disabled"
+    if changed and not dry_run:
+        _emit(f"Updated bifrost/config.json: otel.enabled={str(desired_enabled).lower()}.")
+    elif not changed:
+        _emit(f"Bifrost OTel is already {state_label} in bifrost/config.json.")
+
+    if not recreate_container:
+        return 0
+
+    recreate_cmd = [
+        *_build_compose_base_cmd(environment=environment),
+        "up",
+        "-d",
+        "--no-deps",
+        "--force-recreate",
+        "bifrost",
+    ]
+    if dry_run:
+        _emit("[dry-run] Would run: " + " ".join(recreate_cmd))
+        return 0
+
+    if not _is_docker_daemon_running():
+        _emit(
+            "Docker daemon is not running; bifrost/config.json is ready for the next stack start."
+        )
+        return 0
+
+    if not _container_exists("bifrost"):
+        _emit(
+            "Container 'bifrost' has not been created yet; "
+            "bifrost/config.json is ready for the next stack start."
+        )
+        return 0
+
+    run_command(recreate_cmd)
+    if desired_enabled and not _is_container_running("langfuse-web"):
+        _emit(
+            "Tip: langfuse-web is not currently running. "
+            "Start it with 'python manage_services.py start langfuse' to receive traces."
+        )
+    return 0
 
 
 def _base64url_encode(raw: bytes) -> str:
@@ -443,9 +749,28 @@ def validate_env_file(environment: str = "private", env_path: Path | str = ".env
             + ". Replace them before first boot (do NOT rotate immutable secrets after initialization)."
         )
 
-    bifrost_auth_warning = validate_bifrost_langfuse_auth(env.get("BIFROST_LANGFUSE_AUTH", ""))
-    if bifrost_auth_warning:
-        _emit(bifrost_auth_warning)
+    if env.get("BIFROST_LANGFUSE_AUTH", "").strip():
+        _emit(
+            "Warning: BIFROST_LANGFUSE_AUTH in .env is deprecated and no longer used; "
+            "replace it with BIFROST_LANGFUSE_PUBLIC_KEY and BIFROST_LANGFUSE_SECRET_KEY, "
+            "then run 'python start_services.py --apply-langfuse'."
+        )
+
+    bifrost_key_warning = validate_langfuse_key_pair(
+        env.get("BIFROST_LANGFUSE_PUBLIC_KEY", ""),
+        env.get("BIFROST_LANGFUSE_SECRET_KEY", ""),
+        env_prefix="BIFROST_LANGFUSE",
+    )
+    if bifrost_key_warning:
+        _emit(f"Warning: {bifrost_key_warning}")
+
+    langflow_key_warning = validate_langfuse_key_pair(
+        env.get("LANGFLOW_LANGFUSE_PUBLIC_KEY", ""),
+        env.get("LANGFLOW_LANGFUSE_SECRET_KEY", ""),
+        env_prefix="LANGFLOW_LANGFUSE",
+    )
+    if langflow_key_warning:
+        _emit(f"Warning: {langflow_key_warning}")
 
     bifrost_key = env.get("BIFROST_ENCRYPTION_KEY", "").strip()
     if bifrost_key and len(bifrost_key) < 32:
@@ -778,6 +1103,26 @@ def run_preflight_checks(environment: str = "private") -> None:
     check_supabase_env_sync()
     generate_searxng_secret_key(check_only=True)
 
+    env = parse_env_file(".env")
+    bifrost_pub = env.get("BIFROST_LANGFUSE_PUBLIC_KEY", "").strip()
+    bifrost_sec = env.get("BIFROST_LANGFUSE_SECRET_KEY", "").strip()
+    bifrost_keys_valid = bool(bifrost_pub and bifrost_sec) and (
+        validate_langfuse_key_pair(bifrost_pub, bifrost_sec) is None
+    )
+    otel_enabled = get_bifrost_otel_enabled()
+    if otel_enabled is True and not bifrost_keys_valid:
+        _emit(
+            "Warning: bifrost/config.json has otel.enabled=true, but valid "
+            "BIFROST_LANGFUSE_PUBLIC_KEY and BIFROST_LANGFUSE_SECRET_KEY are not set in .env. "
+            "Run 'python start_services.py --apply-langfuse' after updating .env."
+        )
+    elif otel_enabled is False and bifrost_keys_valid:
+        _emit(
+            "Warning: Valid BIFROST_LANGFUSE_PUBLIC_KEY and BIFROST_LANGFUSE_SECRET_KEY are set "
+            "in .env, but bifrost/config.json has otel.enabled=false. "
+            "Run 'python start_services.py --apply-langfuse' to enable Bifrost OTel."
+        )
+
     git_path = shutil.which("git")
     if git_path:
         _emit(f"Git found: {git_path}")
@@ -902,12 +1247,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Validate .env, SearXNG settings, and host prerequisites without cloning or starting containers",
     )
+    parser.add_argument(
+        "--apply-langfuse",
+        action="store_true",
+        help="Validate raw Bifrost Langfuse v4 keys in .env, sync otel.enabled in bifrost/config.json, and recreate only bifrost if running",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview changes without modifying files or recreating containers (used with --apply-langfuse)",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """
-    Initialize ``.env``, run preflight checks, or bootstrap the unified ``localai`` stack.
+    Initialize ``.env``, run preflight checks, apply Langfuse config, or bootstrap ``localai``.
 
     Args:
         argv: Optional argument list; defaults to ``sys.argv[1:]``.
@@ -918,6 +1273,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.dry_run and not args.apply_langfuse:
+        _emit_error("Error: --dry-run is only supported together with --apply-langfuse.")
+        return 1
+
     if args.init_env:
         init_env_file()
         if not args.check:
@@ -927,11 +1286,24 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+    if args.apply_langfuse:
+        return apply_bifrost_langfuse_config(
+            environment=args.environment,
+            recreate_container=True,
+            dry_run=args.dry_run,
+        )
+
     if args.check:
         run_preflight_checks(environment=args.environment)
         return 0
 
     validate_env_file(environment=args.environment)
+    sync_status = apply_bifrost_langfuse_config(
+        environment=args.environment,
+        recreate_container=False,
+    )
+    if sync_status != 0:
+        return sync_status
     clone_supabase_repo(update_supabase=args.update_supabase)
     fix_windows_line_endings()
     check_supabase_env_sync()

@@ -39,6 +39,7 @@ python start_services.py --profile gpu-nvidia                             # Star
 python start_services.py --profile gpu-nvidia --environment public        # Public (:80/:443)
 python start_services.py --profile gpu-nvidia --upgrade                   # Pull & restart
 python start_services.py --profile gpu-nvidia --upgrade --update-supabase # + upstream Supabase
+python start_services.py --apply-langfuse [--dry-run]                     # Raw Langfuse v4 keys -> Bifrost OTel
 python manage_services.py status                                          # Optional group status
 python manage_services.py stop|start <neo4j|langflow|qdrant|langfuse|all> # Toggle optional groups
 python manage_services.py sync --apply-desired                            # Reconcile to saved JSON
@@ -46,7 +47,7 @@ python manage_services.py sync --apply-desired                            # Reco
 
 ## Resolved from previous audit (2026-12-27)
 
-1. `.env.example` dashboard URL (`:8090`), `pk-lf-`/`sk-lf-` prefix comments, `Bifrost` spelling, and empty `BIFROST_LANGFUSE_AUTH=` default are fixed.
+1. `.env.example` dashboard URL (`:8090`), `Bifrost` spelling, and raw empty `BIFROST_LANGFUSE_PUBLIC_KEY=` / `BIFROST_LANGFUSE_SECRET_KEY=` defaults are fixed (no Base64 `BIFROST_LANGFUSE_AUTH` needed on Langfuse v4).
 2. `manage_services.py` and `dashboard/index.html` no longer state that `n8n` uses shared `redis`.
 3. `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST` now defaults to `host.docker.internal,ollama,bifrost`.
 4. `docker-compose.override.public.yml` and `docker-compose.override.public.supabase.yml` now reset `api-gw` (Envoy) and `supavisor` (no stale `analytics`/`kong`).

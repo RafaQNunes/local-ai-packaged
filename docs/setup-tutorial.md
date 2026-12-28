@@ -327,7 +327,7 @@ Recommended before adding any cloud provider API keys inside Bifrost:
 | :--- | :--- | :--- |
 | `BIFROST_ENCRYPTION_KEY` | **Recommended · Immutable** | 64-hex value from `--init-env` (`>= 32` chars). Protects encrypted keys inside `bifrost_data/config.db`. |
 | `BIFROST_SETUP_TOKEN` | Optional / Recommended | 64-hex value from `--init-env`. |
-| `BIFROST_LANGFUSE_AUTH` | Optional (set later) | **Leave empty** during initial setup unless using Langfuse headless init in [Step 1.6](#optional-fast-track--headless-langfuse-first-boot-langfuse_init_). You will populate it in [Step 3.2](#step-32--langfuse-v4-httplocalhost3000--minio-httplocalhost9011) after generating Langfuse API keys. |
+| `BIFROST_LANGFUSE_PUBLIC_KEY` / `BIFROST_LANGFUSE_SECRET_KEY` | Optional (set later) | **Leave empty** during initial setup unless using Langfuse headless init in [Step 1.6](#optional-fast-track--headless-langfuse-first-boot-langfuse_init_). You will paste the raw Langfuse v4 keys in [Step 3.2](#step-32--langfuse-v4-httplocalhost3000--minio-httplocalhost9011) and run `python start_services.py --apply-langfuse` (no Base64 conversion needed). |
 
 Optional runtime tuning (defaults already applied inside Compose within Bifrost's `512M` RAM cap):
 
@@ -357,7 +357,7 @@ Note that `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST` already defaults to `host.d
 
 #### Optional Fast-Track — Headless Langfuse First Boot (`LANGFUSE_INIT_*`)
 
-If you want to skip creating the Langfuse org, project, user, and API keys manually in the browser (Step 3.2) — and wire `BIFROST_LANGFUSE_AUTH` before your very first boot — uncomment and fill these variables **only before your first boot on an empty Langfuse database**:
+If you want to skip creating the Langfuse org, project, user, and API keys manually in the browser (Step 3.2) — and wire `BIFROST_LANGFUSE_PUBLIC_KEY` / `BIFROST_LANGFUSE_SECRET_KEY` before your very first boot — uncomment and fill these variables **only before your first boot on an empty Langfuse database**:
 
 ```env
 LANGFUSE_INIT_ORG_ID=myhub-org
@@ -521,36 +521,38 @@ Configure the apps **in the order below** so each service's generated keys and U
    - Create an **Organization** (e.g., `MyHub`) and a **Project** (e.g., `LocalAI`).
 2. **Generate Project API Keys**:
    - Go to **Project Settings → API Keys → Create new API keys**.
-   - Copy both values carefully:
-     - **Public Key**: starts with **`pk-lf-`** *(do **not** copy the Project ID/CUID by mistake)*.
-     - **Secret Key**: starts with **`sk-lf-`**.
-3. **Encode `BIFROST_LANGFUSE_AUTH` for `.env`**:
+   - Copy both raw values carefully:
+     - **Public Key (`LANGFUSE_PUBLIC_KEY`)**: in Langfuse v4 this is your **Project ID** (e.g., a 25-character alphanumeric ID — it does **not** start with `pk-lf-`; legacy/headless-init `pk-lf-...` keys are also accepted).
+     - **Secret Key (`LANGFUSE_SECRET_KEY`)**: starts with **`sk-lf-`** (shown only once — save it immediately).
+3. **Paste Raw Keys into `.env` and Apply (No Base64 Required)**:
+   - Open your root `.env` and set both raw values:
 
-   **PowerShell (Windows):**
+     ```env
+     BIFROST_LANGFUSE_PUBLIC_KEY=<your-langfuse-public-key>
+     BIFROST_LANGFUSE_SECRET_KEY=sk-lf-<your-langfuse-secret-key>
+     ```
 
-   ```powershell
-   $pair = "pk-lf-YOUR_PUBLIC_KEY:sk-lf-YOUR_SECRET_KEY"
-   "BIFROST_LANGFUSE_AUTH=Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
-   ```
+   - Run the automated apply helper (validates both keys, sets `otel.enabled: true` in [`bifrost/config.json`](../bifrost/config.json), and recreates only `bifrost` if it is running):
 
-   **Bash (Linux / macOS / Git Bash):**
+     ```bash
+     python start_services.py --apply-langfuse
+     ```
 
-   ```bash
-   printf 'BIFROST_LANGFUSE_AUTH=Basic %s\n' "$(printf 'pk-lf-YOUR_PUBLIC_KEY:sk-lf-YOUR_SECRET_KEY' | base64 | tr -d '\n')"
-   ```
+     *(Add `--dry-run` first if you want to preview the changes without modifying files or restarting `bifrost`.)*
+   - Verify with preflight checks:
 
-   Paste the printed `BIFROST_LANGFUSE_AUTH=Basic ...` line into your root `.env` (you will activate the plugin in Step 3.3).
-   You can verify the encoding with:
+     ```bash
+     python start_services.py --profile <profile> --check
+     ```
 
-   ```bash
-   python start_services.py --profile gpu-nvidia --check
-   ```
+     *(Confirm there are no Langfuse/Bifrost key or `otel.enabled` sync warnings.)*
+   <br>
+   *Sources: [Langfuse OpenTelemetry Ingestion](https://langfuse.com/integrations/native/opentelemetry) · [Bifrost Observability - Langfuse](https://docs.getbifrost.ai/features/observability/otel#langfuse)*
 
-   *(Confirm there is no `BIFROST_LANGFUSE_AUTH` format warning.)*
 4. **Optional — Add an LLM Connection** (for Langfuse Playground / LLM-as-a-Judge):
    - Go to **Project Settings → LLM Connections → Add LLM Connection**.
    - Use OpenAI-compatible base URL `http://bifrost:4000/v1` (with a Virtual Key created in Step 3.3) or `http://ollama:11434/v1`. Both `ollama` and `bifrost` are already allowed by `LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST`.
-5. **MinIO Console (Optional Inspection)**:
+5. **Optional — MinIO Console Inspection**:
    - Open `http://localhost:9011`, sign in with username `minio` and your `MINIO_ROOT_PASSWORD`, and verify the `langfuse` bucket exists (used for event uploads and `> 2 MiB` overflow payloads).
 
 ---
@@ -569,19 +571,12 @@ Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), st
    - Copy these Virtual Keys — you will use them in Open WebUI (Step 3.4) and n8n (Step 3.5).
 5. **Enable Dashboard Auth / Security**:
    - Configure authentication in Bifrost **Security** settings (mandatory before ever exposing `BIFROST_HOSTNAME` in `Caddyfile`).
-6. **Optional — Enable Langfuse v4 OTel Tracing**:
-   - Confirm `BIFROST_LANGFUSE_AUTH=Basic ...` is saved in `.env` (from Step 3.2).
-   - Edit [`bifrost/config.json`](../bifrost/config.json) and change the `otel` plugin from `"enabled": false` to `"enabled": true`.
-   - Recreate only the `bifrost` container so it picks up the new `.env` value and config:
-
-     ```bash
-     docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml up -d --force-recreate bifrost
-     ```
-
+6. **Optional — Verify Langfuse v4 OTel Tracing**:
+   - If you completed Step 3.2 and ran `python start_services.py --apply-langfuse`, `otel.enabled` in [`bifrost/config.json`](../bifrost/config.json) is already set to `true` and `bifrost` was already recreated with `Authorization: Bearer <secret>` + `langfuse-project-id: <public>` headers.
    - Send a test request through `http://bifrost:4000/v1` (or via Open WebUI / n8n after Steps 3.4–3.5) and confirm a trace appears in Langfuse (`http://localhost:3000`).
 
 > [!TIP]
-> If you stop the optional `langfuse` group later to save RAM, set `"enabled": false` back in `bifrost/config.json` (or disable the plugin in Bifrost UI) if you want to avoid failed OTel export retries.
+> If you stop the optional `langfuse` group later to save RAM, clear/comment both `BIFROST_LANGFUSE_PUBLIC_KEY` and `BIFROST_LANGFUSE_SECRET_KEY` in `.env` and run `python start_services.py --apply-langfuse` to flip `otel.enabled` back to `false` and recreate `bifrost`.
 
 ---
 
@@ -738,8 +733,8 @@ Never mix backups or migrations between these separate stores:
 | `Error: POSTGRES_PASSWORD ... unsupported URI characters` | Contains `@`, `%`, `:`, or `/` | Replace with a hex/alphanumeric password before first boot. |
 | `Error: CUDA_VISIBLE_DEVICES is set to an empty string` | `CUDA_VISIBLE_DEVICES=""` hides all GPUs | Comment out the line to use all GPUs, or set indices (e.g., `0`). |
 | Connection refused inside n8n / Open WebUI / Langflow | Used `http://localhost:...` inside a container | Switch to the **Internal Docker DNS** address (`http://ollama:11434`, `http://bifrost:4000/v1`, `db:5432`, `http://kong:8000`, `http://searxng:8080`, `http://langfuse-web:3000`). |
-| `BIFROST_LANGFUSE_AUTH` warning / OTel 401 errors | Used Project ID instead of `pk-lf-...`, or swapped `pk-lf-`/`sk-lf-` order | Re-encode `Basic base64(pk-lf-...:sk-lf-...)` from Langfuse **Project Settings → API Keys**, update `.env`, and recreate `bifrost`. |
-| Bifrost OTel enabled but no traces appear | `otel.enabled` still `false` in `bifrost/config.json`, or `langfuse` group is stopped | Set `"enabled": true`, start `langfuse` (`python manage_services.py start langfuse`), and recreate `bifrost`. |
+| `BIFROST_LANGFUSE_AUTH` deprecated / OTel 401 errors | Using legacy Base64 `BIFROST_LANGFUSE_AUTH`, swapped keys, or wrong secret prefix | Remove `BIFROST_LANGFUSE_AUTH`, set raw `BIFROST_LANGFUSE_PUBLIC_KEY` (v4 Project ID or `pk-lf-...`) and `BIFROST_LANGFUSE_SECRET_KEY` (`sk-lf-...`) in `.env`, and run `python start_services.py --apply-langfuse`. |
+| Bifrost OTel enabled but no traces appear | `otel.enabled` still `false` in `bifrost/config.json`, or `langfuse` group is stopped | Start `langfuse` (`python manage_services.py start langfuse`) and run `python start_services.py --apply-langfuse`. |
 | Open WebUI ignores new `DEFAULT_MODELS` in `.env` | Already initialized in `webui.db` (`PersistentConfig`) | Change the default model in Open WebUI **Admin Panel → Settings**. |
 | SearXNG restart loop on Linux | Container cannot write `searxng/settings.yml` | Run `chmod 755 searxng` and restart `searxng`. |
 | `supabase/` files missing or corrupted | Interrupted first clone | Delete `./supabase/` and re-run `python start_services.py --profile <profile>`. |

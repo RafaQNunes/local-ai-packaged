@@ -33,7 +33,7 @@
   "plugins": [
     {
       "name": "otel",
-      "enabled": false,
+      "enabled": true,
       "config": {
         "service_name": "bifrost-gateway",
         "collector_url": "http://langfuse-web:3000/api/public/otel",
@@ -41,7 +41,8 @@
         "trace_type": "genai_extension",
         "protocol": "http",
         "headers": {
-          "Authorization": "env.BIFROST_LANGFUSE_AUTH",
+          "Authorization": "env.BIFROST_LANGFUSE_BEARER",
+          "langfuse-project-id": "env.BIFROST_LANGFUSE_PUBLIC_KEY",
           "x-langfuse-ingestion-version": "4"
         }
       }

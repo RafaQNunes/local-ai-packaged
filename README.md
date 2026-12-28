@@ -38,7 +38,7 @@ Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packa
    - **Supabase**: `POSTGRES_PASSWORD` (no `@`, `%`, `:`, or `/`), `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, `POOLER_TENANT_ID`, `PG_META_CRYPTO_KEY`, `REALTIME_DB_ENC_KEY`, plus storage defaults (`GLOBAL_S3_BUCKET`, `REGION`, `STORAGE_TENANT_ID`, `S3_PROTOCOL_ACCESS_KEY_*`)
    - **Neo4j**: `NEO4J_AUTH` (`neo4j/<password>`)
    - **Langfuse v4**: `CLICKHOUSE_PASSWORD`, `MINIO_ROOT_PASSWORD`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `ENCRYPTION_KEY` (must be 64 hex chars)
-   - **Bifrost** *(optional)*: `BIFROST_ENCRYPTION_KEY`, `BIFROST_SETUP_TOKEN`, `BIFROST_LANGFUSE_AUTH` (base64 `Basic <pk:sk>` if enabling OTel)
+   - **Bifrost** *(optional)*: `BIFROST_ENCRYPTION_KEY`, `BIFROST_SETUP_TOKEN`, plus post-boot `BIFROST_LANGFUSE_PUBLIC_KEY` / `BIFROST_LANGFUSE_SECRET_KEY` (raw Langfuse v4 keys, no Base64 needed)
    - **Default Ollama models** *(optional)*: `DEFAULT_CHAT_MODEL=gemma4:e2b`, `DEFAULT_EMBEDDING_MODEL=bge-m3`
 2. Validate `.env` and prerequisites without starting containers:
    ```bash
@@ -62,7 +62,7 @@ Zero-dependency static UI served by Caddy at `http://localhost:8090` (`DASHBOARD
 - **UI & API**: `http://localhost:4000` (private) and `http://bifrost:4000/v1` (internal OpenAI-compatible DNS).
 - **Persistence**: Local SQLite databases (`config.db`, `logs.db`) stored in Docker volume `bifrost_data` (`512M` RAM limit, `GOMEMLIMIT=450MiB`).
 - **Pre-wired Ollama**: `bifrost/config.json` automatically exposes `http://ollama:11434` (`models: ["*"]`). Add cloud provider keys, virtual keys, and dashboard security in the Bifrost UI.
-- **Opt-in Langfuse v4 OTel**: Set `BIFROST_LANGFUSE_AUTH="Basic <base64(pk:sk)>"` in `.env`, set `"enabled": true` on the `otel` plugin in `bifrost/config.json`, and restart `bifrost`.
+- **Opt-in Langfuse v4 OTel**: Paste raw `BIFROST_LANGFUSE_PUBLIC_KEY` (v4 Project ID or legacy `pk-lf-...`) and `BIFROST_LANGFUSE_SECRET_KEY` (`sk-lf-...`) into `.env`, then run `python start_services.py --apply-langfuse` (enables `otel` in `bifrost/config.json` and recreates only `bifrost`; clear both keys and re-run to disable).
 - **Public access**: `{$BIFROST_HOSTNAME}` is commented out in `Caddyfile` by default; uncomment only after enabling Bifrost dashboard auth.
 
 ### Default Models & Open WebUI

@@ -30,12 +30,13 @@ sequenceDiagram
 
 ## Trigger
 
-Manual host invocation (`start_services.py:542-616`) with `--profile {cpu|gpu-nvidia|gpu-amd|none}` (default `cpu`), `--environment {private|public}` (default `private`), `--check`, `--upgrade`, `--update-supabase`.
+Manual host invocation (`start_services.py`) with `--profile {cpu|gpu-nvidia|gpu-amd|none}` (default `cpu`), `--environment {private|public}` (default `private`), `--init-env`, `--check`, `--apply-langfuse` (plus `--dry-run`), `--upgrade`, `--update-supabase`.
 
 ## Path — CONFIRMED unless labelled
 
 1. `main()` (`start_services.py:542-575`) parses CLI args. If `--check`, delegates to `run_preflight_checks()` (`450-512`) and returns without mutating files or containers.
-2. `validate_env_file()` requires `.env`, enforces `ENCRYPTION_KEY` matches `^[0-9a-fA-F]{64}$`, rejects `@%:/` in `POSTGRES_PASSWORD` and empty `CUDA_VISIBLE_DEVICES=""`, warns on default secrets / malformed `BIFROST_LANGFUSE_AUTH` / short `BIFROST_ENCRYPTION_KEY` / localhost `LANGFUSE_BASE_URL` (never printing secret values), and checks public-mode hardening (`LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, `LETSENCRYPT_EMAIL`).
+2. `validate_env_file()` requires `.env`, enforces `ENCRYPTION_KEY` matches `^[0-9a-fA-F]{64}$`, rejects `@%:/` in `POSTGRES_PASSWORD` and empty `CUDA_VISIBLE_DEVICES=""`, warns on default secrets / legacy `BIFROST_LANGFUSE_AUTH` / invalid raw `BIFROST_LANGFUSE_*` or `LANGFLOW_LANGFUSE_*` key pairs / short `BIFROST_ENCRYPTION_KEY` / localhost `LANGFUSE_BASE_URL` (never printing secret values), and checks public-mode hardening (`LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, `LETSENCRYPT_EMAIL`). During `--check`, also warns if `bifrost/config.json` `otel.enabled` is out of sync with `.env`.
+3. When `--apply-langfuse` is passed, `apply_bifrost_langfuse_config()` validates raw Langfuse v4 keys (`BIFROST_LANGFUSE_PUBLIC_KEY` / `BIFROST_LANGFUSE_SECRET_KEY`), toggles `plugins[name="otel"].enabled` in `bifrost/config.json` (respecting `--dry-run`), and recreates only `bifrost` (`up -d --no-deps --force-recreate bifrost`) when Docker and the container exist. Normal startup also calls `apply_bifrost_langfuse_config(..., recreate_container=False)` before `start_local_ai()`.
 3. `clone_supabase_repo()` sparse-clones `supabase/supabase.git` (`docker/` cone, `master`) if `supabase/docker/docker-compose.yml` is absent (deleting incomplete `supabase/` dirs first). Only runs `git pull` when `--update-supabase` is passed.
 4. `fix_windows_line_endings()` converts CRLF→LF on `supabase/docker/volumes/pooler/pooler.exs` when `platform.system() == "Windows"`.
 5. `check_supabase_env_sync()` warns on active keys in `supabase/docker/.env.example` missing from root `.env` (ignoring optional-override-only keys `CERTBOT_EMAIL`, `COMPOSE_FILE`, `MINIO_ROOT_USER`, `PROXY_DOMAIN`); `prepare_supabase_env()` writes a **scoped** `supabase/docker/.env` containing only Supabase-referenced keys (no comments or non-Supabase secrets).
@@ -68,7 +69,7 @@ Manual host invocation (`start_services.py:542-616`) with `--profile {cpu|gpu-nv
 ## What is NOT in this flow
 
 - Does **not** stop optional groups during boot (`refresh_optional_services_state()` is read-only `sync`, without `--apply-desired`); in private mode, `stack-control` reconciles them asynchronously via `RECONCILE_ON_START=true`.
-- Does **not** validate Bifrost env vars (`BIFROST_ENCRYPTION_KEY`, `BIFROST_LANGFUSE_AUTH`) or pull external Bifrost models.
+- Does **not** validate external Bifrost cloud provider keys or pull external Bifrost models.
 
 ## Observations — CONFIRMED
 

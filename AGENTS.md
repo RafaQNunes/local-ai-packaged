@@ -15,6 +15,7 @@ python start_services.py --profile gpu-nvidia                             # Star
 python start_services.py --profile gpu-nvidia --environment public        # Caddy :80/:443 only
 python start_services.py --profile gpu-nvidia --upgrade                   # Pull images & restart
 python start_services.py --profile gpu-nvidia --upgrade --update-supabase # Also pull upstream supabase/docker
+python start_services.py --apply-langfuse [--dry-run]                     # Validate raw Langfuse v4 keys, toggle Bifrost OTel, recreate bifrost
 python manage_services.py status                                          # Optional groups status + JSON snapshot
 python manage_services.py stop|start <neo4j|langflow|qdrant|langfuse|all> # Toggle optional groups (staged for langfuse)
 python manage_services.py sync --apply-desired                            # Reconcile Docker to dashboard/state/services-state.json
@@ -45,7 +46,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 ## Models & AI Gateway
 
 - **Default Ollama models** (`.env.example`, `docker-compose.yml`): `DEFAULT_CHAT_MODEL=gemma4:e2b`, `DEFAULT_EMBEDDING_MODEL=bge-m3`. Pulled by `ollama-pull-llama-*` and set as defaults on `open-webui` (direct `OLLAMA_BASE_URL`).
-- **Bifrost** (`maximhq/bifrost:latest`, `512M` RAM / `GOMEMLIMIT=450MiB`): stores config & logs in SQLite (`bifrost_data:/app/data/config.db`, `logs.db`). `bifrost/config.json` (`:ro`) pre-wires Ollama (`*`) and an opt-in Langfuse v4 OTel plugin (`enabled: false`, `BIFROST_LANGFUSE_AUTH`).
+- **Bifrost** (`maximhq/bifrost:latest`, `512M` RAM / `GOMEMLIMIT=450MiB`): stores config & logs in SQLite (`bifrost_data:/app/data/config.db`, `logs.db`). `bifrost/config.json` (`:ro`) pre-wires Ollama (`*`) and an opt-in Langfuse v4 OTel plugin (`enabled: false`, raw `BIFROST_LANGFUSE_PUBLIC_KEY` + `BIFROST_LANGFUSE_SECRET_KEY` wired to `Bearer` + `langfuse-project-id` via `start_services.py --apply-langfuse`).
 
 ## Critical Guardrails
 
