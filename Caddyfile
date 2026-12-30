@@ -8,7 +8,7 @@
     handle /config.json {
         header Content-Type "application/json; charset=utf-8"
         header Cache-Control "no-store"
-        respond `{"dashboard":"{$DASHBOARD_HOSTNAME}","n8n":"{$N8N_HOSTNAME}","webui":"{$WEBUI_HOSTNAME}","langflow":"{$LANGFLOW_HOSTNAME}","langfuse":"{$LANGFUSE_HOSTNAME}","supabase":"{$SUPABASE_HOSTNAME}","neo4j":"{$NEO4J_HOSTNAME}","ollama":"{$OLLAMA_HOSTNAME}","searxng":"{$SEARXNG_HOSTNAME}","bifrost":"{$BIFROST_HOSTNAME}"}` 200
+        respond `{"dashboard":"{$DASHBOARD_HOSTNAME}","n8n":"{$N8N_HOSTNAME}","webui":"{$WEBUI_HOSTNAME}","langflow":"{$LANGFLOW_HOSTNAME}","langfuse":"{$LANGFUSE_HOSTNAME}","supabase":"{$SUPABASE_HOSTNAME}","neo4j":"{$NEO4J_HOSTNAME}","ollama":"{$OLLAMA_HOSTNAME}","searxng":"{$SEARXNG_HOSTNAME}","bifrost":"{$BIFROST_HOSTNAME}","stack_profile":"{$STACK_PROFILE}"}` 200
     }
     import /etc/caddy/addons/dashboard-api/*.conf
     handle /state/* {

@@ -30,12 +30,16 @@ sequenceDiagram
 
 ## Trigger
 
-Manual host invocation (`start_services.py`) with `--profile {cpu|gpu-nvidia|gpu-amd|none}` (default `cpu`), `--environment {private|public}` (default `private`), `--init-env`, `--check`, `--apply-langfuse` (plus `--dry-run`), `--upgrade`, `--update-supabase`.
+Manual host invocation (`start_services.py`) with optional `--profile {cpu|gpu-nvidia|gpu-amd|none}` (defaults to `STACK_PROFILE` in `.env`), `--environment {private|public}` (default `private`), `--init-env`, `--check`, `--apply-langfuse` (plus `--dry-run`), `--upgrade`, `--update-supabase`.
 
 ## Path — CONFIRMED unless labelled
 
 1. `main()` (`start_services.py:542-575`) parses CLI args. If `--check`, delegates to `run_preflight_checks()` (`450-512`) and returns without mutating files or containers.
 2. `validate_env_file()` requires `.env`, enforces `ENCRYPTION_KEY` matches `^[0-9a-fA-F]{64}$`, rejects `@%:/` in `POSTGRES_PASSWORD` and empty `CUDA_VISIBLE_DEVICES=""`, warns on default secrets / legacy `BIFROST_LANGFUSE_AUTH` / invalid raw `BIFROST_LANGFUSE_*` or `LANGFLOW_LANGFUSE_*` key pairs / short `BIFROST_ENCRYPTION_KEY` / localhost `LANGFUSE_BASE_URL` (never printing secret values), and checks public-mode hardening (`LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, `LETSENCRYPT_EMAIL`). During `--check`, also warns if `bifrost/config.json` `otel.enabled` is out of sync with `.env`.
+2b. `resolve_and_sync_stack_profile()` treats `.env` `STACK_PROFILE` as the single source of truth:
+   - Missing/empty + `--profile X`: saves `STACK_PROFILE=X` automatically without prompting (read-only in `--check`).
+   - Missing/empty + no `--profile`: prompts interactively to choose one of `cpu|gpu-nvidia|gpu-amd|none` and saves it (exits `1` if non-TTY; warns in `--check`).
+   - Existing `A` + conflicting `--profile B`: asks confirmation `[y/N]`; declining (or non-TTY) cancels the entire run (exit `1`) without editing `.env`; confirming updates `.env` atomically via `set_env_value()`.
 3. When `--apply-langfuse` is passed, `apply_bifrost_langfuse_config()` validates raw Langfuse v4 keys (`BIFROST_LANGFUSE_PUBLIC_KEY` / `BIFROST_LANGFUSE_SECRET_KEY`), toggles `plugins[name="otel"].enabled` in `bifrost/config.json` (respecting `--dry-run`), and recreates only `bifrost` (`up -d --no-deps --force-recreate bifrost`) when Docker and the container exist. Normal startup also calls `apply_bifrost_langfuse_config(..., recreate_container=False)` before `start_local_ai()`.
 3. `clone_supabase_repo()` sparse-clones `supabase/supabase.git` (`docker/` cone, `master`) if `supabase/docker/docker-compose.yml` is absent (deleting incomplete `supabase/` dirs first). Only runs `git pull` when `--update-supabase` is passed.
 4. `fix_windows_line_endings()` converts CRLF→LF on `supabase/docker/volumes/pooler/pooler.exs` when `platform.system() == "Windows"`.

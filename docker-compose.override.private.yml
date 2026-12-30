@@ -151,6 +151,7 @@ services:
       - STATE_FILE=/state/services-state.json
       - CONTROL_PORT=8095
       - RECONCILE_ON_START=true
+      - OLLAMA_URL=http://ollama:11434
     volumes:
       - ./manage_services.py:/app/manage_services.py:ro
       - ./dashboard/state:/state:rw

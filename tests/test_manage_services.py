@@ -76,12 +76,41 @@ class FakeDockerBackend:
         if "Health" in payload["State"]:
             payload["State"]["Health"]["Status"] = "unhealthy"
 
+    def collect_container_metrics(self) -> dict[str, dict[str, Any]]:
+        """Return deterministic read-only metrics derived from in-memory container states."""
+        self.events.append("collect_metrics")
+        metrics: dict[str, dict[str, Any]] = {}
+        for name, payload in self.containers.items():
+            if payload is None:
+                continue
+            state = payload.get("State", {})
+            labels = payload.get("Config", {}).get("Labels", {})
+            running = bool(state.get("Running"))
+            health_obj = state.get("Health")
+            health = str(health_obj.get("Status")).lower() if isinstance(health_obj, dict) else None
+            metrics[name] = {
+                "service": str(labels.get("com.docker.compose.service") or name),
+                "status": "running" if running else "exited",
+                "running": running,
+                "health": health,
+                "cpu_percent": 1.25 if running else 0.0,
+                "mem_bytes": 100 * 1024 * 1024 if running else 0,
+                "mem_limit_bytes": 512 * 1024 * 1024 if running else None,
+            }
+        return metrics
+
 
 def _default_containers(
-    *, running: bool = True, langfuse_starting: bool = False
+    *,
+    running: bool = True,
+    langfuse_starting: bool = False,
+    supabase_extras_starting: bool = False,
 ) -> dict[str, dict[str, Any] | None]:
     """Create a complete fake set of managed optional containers."""
     langfuse_health = "starting" if langfuse_starting else ("healthy" if running else "unhealthy")
+    supa_health = (
+        "starting" if supabase_extras_starting else ("healthy" if running else "unhealthy")
+    )
     return {
         "localai-neo4j-1": _make_inspect(running=running),
         "langflow": _make_inspect(running=running),
@@ -91,15 +120,74 @@ def _default_containers(
         "langfuse-minio": _make_inspect(running=running, health=langfuse_health),
         "langfuse-web": _make_inspect(running=running),
         "langfuse-worker": _make_inspect(running=running),
+        "open-webui": _make_inspect(running=running, health="healthy" if running else "unhealthy"),
+        "n8n": _make_inspect(running=running),
+        "supabase-imgproxy": _make_inspect(running=running, health=supa_health),
+        "supabase-meta": _make_inspect(running=running, health=supa_health),
+        "realtime-dev.supabase-realtime": _make_inspect(running=running, health=supa_health),
+        "supabase-edge-functions": _make_inspect(running=running, health=supa_health),
+        "supabase-storage": _make_inspect(running=running, health=supa_health),
+        "supabase-studio": _make_inspect(running=running, health=supa_health),
     }
 
 
 def test_redis_and_core_services_are_excluded() -> None:
-    """Shared infrastructure containers must never appear in managed groups."""
-    for excluded in ("redis", "caddy", "db", "bifrost"):
+    """Shared infrastructure and Supabase core containers must never appear in managed groups."""
+    for excluded in (
+        "redis",
+        "caddy",
+        "db",
+        "supabase-db",
+        "supabase-pooler",
+        "supabase-envoy",
+        "supabase-rest",
+        "supabase-auth",
+        "bifrost",
+        "stack-control",
+        "docker-socket-proxy",
+    ):
         assert excluded not in manage_services.ALLOWED_CONTAINERS
         with pytest.raises(manage_services.ControlError):
             manage_services._validate_container_allowed(excluded)
+
+
+def test_supabase_extras_staged_start_and_reverse_stop(tmp_path: Path) -> None:
+    """supabase-extras starts dependencies first, waits healthy, and stops studio/storage first."""
+    backend = FakeDockerBackend(_default_containers(running=False, supabase_extras_starting=True))
+    state_file = tmp_path / "services-state.json"
+    controller = manage_services.ServiceController(
+        backend=backend,
+        state_path=state_file,
+        health_timeout_seconds=5,
+        health_poll_seconds=0.05,
+    )
+
+    started = controller.set_groups_running(["supabase-extras"], running=True, updated_by="cli")
+    assert started["groups"]["supabase-extras"]["status"] == "running"
+    assert backend.events[:4] == [
+        "start:supabase-imgproxy",
+        "start:supabase-meta",
+        "start:realtime-dev.supabase-realtime",
+        "start:supabase-edge-functions",
+    ]
+    assert backend.events[4:] == [
+        "start:supabase-storage",
+        "start:supabase-studio",
+    ]
+
+    backend.events.clear()
+    stopped = controller.set_groups_running(["supabase-extras"], running=False, updated_by="cli")
+    assert stopped["groups"]["supabase-extras"]["status"] == "stopped"
+    assert backend.events[:2] == [
+        "stop:supabase-storage",
+        "stop:supabase-studio",
+    ]
+    assert backend.events[2:] == [
+        "stop:supabase-imgproxy",
+        "stop:supabase-meta",
+        "stop:realtime-dev.supabase-realtime",
+        "stop:supabase-edge-functions",
+    ]
 
 
 def test_langfuse_staged_start_waits_for_health_and_stops_in_reverse(tmp_path: Path) -> None:
@@ -151,7 +239,15 @@ def test_all_target_and_dry_run_do_not_touch_docker_or_state(tmp_path: Path) -> 
 
     result = controller.set_groups_running(["all"], running=False, updated_by="cli", dry_run=True)
     assert result["dry_run"] is True
-    assert result["groups"] == ["neo4j", "langflow", "qdrant", "langfuse"]
+    assert result["groups"] == [
+        "neo4j",
+        "langflow",
+        "qdrant",
+        "langfuse",
+        "open-webui",
+        "n8n",
+        "supabase-extras",
+    ]
     assert backend.events == []
     assert not state_file.exists()
 
@@ -220,7 +316,15 @@ def test_http_api_routes_and_whitelist(tmp_path: Path) -> None:
         body = json.loads(resp.read().decode("utf-8"))
         assert resp.status == 200
         assert body["in_sync"] is True
-        assert set(body["groups"].keys()) == {"neo4j", "langflow", "qdrant", "langfuse"}
+        assert set(body["groups"].keys()) == {
+            "neo4j",
+            "langflow",
+            "qdrant",
+            "langfuse",
+            "open-webui",
+            "n8n",
+            "supabase-extras",
+        }
 
         conn.request("POST", "/api/control/groups/qdrant/stop")
         resp = conn.getresponse()
@@ -289,6 +393,9 @@ def test_sync_apply_skips_already_matching_containers(tmp_path: Path) -> None:
                     "langflow": False,
                     "qdrant": False,
                     "langfuse": False,
+                    "open-webui": False,
+                    "n8n": False,
+                    "supabase-extras": False,
                 }
             }
         ),
@@ -322,3 +429,165 @@ def test_reconcile_on_startup_retries_until_success(tmp_path: Path) -> None:
         controller, max_attempts=3, retry_delay_seconds=0.01
     )
     assert attempts == 2
+
+
+def test_metrics_computation_cache_ollama_offline_and_no_state_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """get_metrics must be read-only, cache responses for TTL, and tolerate offline Ollama."""
+    assert (
+        manage_services._compute_cpu_percent(
+            {
+                "cpu_stats": {
+                    "cpu_usage": {"total_usage": 200},
+                    "system_cpu_usage": 2000,
+                    "online_cpus": 4,
+                },
+                "precpu_stats": {
+                    "cpu_usage": {"total_usage": 100},
+                    "system_cpu_usage": 1000,
+                },
+            }
+        )
+        == 40.0
+    )
+    mem_used, mem_limit = manage_services._compute_mem_bytes(
+        {
+            "memory_stats": {
+                "usage": 500_000_000,
+                "limit": 1_000_000_000,
+                "stats": {"inactive_file": 100_000_000},
+            }
+        }
+    )
+    assert mem_used == 400_000_000
+    assert mem_limit == 1_000_000_000
+
+    assert manage_services._detect_profile_from_containers(
+        {"ollama": {"service": "ollama-gpu", "status": "running"}}
+    ) == ("gpu-nvidia", "ollama-gpu")
+    assert manage_services._detect_profile_from_containers({}) == ("none", None)
+
+    containers = _default_containers(running=True)
+    containers["ollama"] = {
+        "State": {"Status": "running", "Running": True},
+        "Config": {
+            "Labels": {
+                "com.docker.compose.project": "localai",
+                "com.docker.compose.service": "ollama-gpu",
+            }
+        },
+    }
+    backend = FakeDockerBackend(containers)
+    state_file = tmp_path / "services-state.json"
+    monkeypatch.setattr(
+        manage_services,
+        "fetch_ollama_ps",
+        lambda url: {"reachable": False, "vram_bytes": None, "models": []},
+    )
+    controller = manage_services.ServiceController(
+        backend=backend,
+        state_path=state_file,
+        metrics_cache_seconds=15.0,
+    )
+
+    first = controller.get_metrics()
+    assert first["cached"] is False
+    assert first["detected_profile"] == "gpu-nvidia"
+    assert first["ollama"]["reachable"] is False
+    assert first["ollama"]["vram_bytes"] is None
+    assert not state_file.exists()
+
+    second = controller.get_metrics()
+    assert second["cached"] is True
+    assert backend.events.count("collect_metrics") == 1
+
+    refreshed = controller.get_metrics(force_refresh=True)
+    assert refreshed["cached"] is False
+    assert backend.events.count("collect_metrics") == 2
+
+
+def test_new_groups_default_desired_true_when_absent_from_saved_state(tmp_path: Path) -> None:
+    """Existing state files missing new groups must treat them as desired=True."""
+    state_file = tmp_path / "services-state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "desired": {
+                    "neo4j": False,
+                    "langflow": False,
+                    "qdrant": False,
+                    "langfuse": False,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    containers = _default_containers(running=True)
+    for name in ("localai-neo4j-1", "langflow", "qdrant"):
+        containers[name] = _make_inspect(running=False)
+    for name in (
+        "langfuse-postgres",
+        "langfuse-clickhouse",
+        "langfuse-minio",
+        "langfuse-web",
+        "langfuse-worker",
+    ):
+        containers[name] = _make_inspect(running=False, health="unhealthy")
+
+    backend = FakeDockerBackend(containers)
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+    snapshot = controller.sync(apply_desired=True, updated_by="startup-reconcile")
+    assert snapshot["in_sync"] is True
+    assert snapshot["desired"]["open-webui"] is True
+    assert snapshot["desired"]["n8n"] is True
+    assert snapshot["desired"]["supabase-extras"] is True
+    assert not any(ev.startswith("stop:") for ev in backend.events)
+
+
+def test_metrics_http_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET /api/control/metrics serves read-only metrics with optional ?refresh=1."""
+    backend = FakeDockerBackend(_default_containers(running=True))
+    state_file = tmp_path / "services-state.json"
+    monkeypatch.setattr(
+        manage_services,
+        "fetch_ollama_ps",
+        lambda url: {
+            "reachable": True,
+            "vram_bytes": 4_000_000_000,
+            "models": [{"name": "gemma4:e2b", "size_vram": 4_000_000_000}],
+        },
+    )
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+    server = manage_services.ThreadingHTTPServer(
+        ("127.0.0.1", 0), manage_services.make_api_handler(controller)
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/control/metrics")
+        resp = conn.getresponse()
+        body = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert body["cached"] is False
+        assert body["ollama"]["vram_bytes"] == 4_000_000_000
+        assert not state_file.exists()
+
+        conn.request("GET", "/api/control/metrics")
+        resp2 = conn.getresponse()
+        body2 = json.loads(resp2.read().decode("utf-8"))
+        assert resp2.status == 200
+        assert body2["cached"] is True
+
+        conn.request("GET", "/api/control/metrics?refresh=1")
+        resp3 = conn.getresponse()
+        body3 = json.loads(resp3.read().decode("utf-8"))
+        assert resp3.status == 200
+        assert body3["cached"] is False
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()

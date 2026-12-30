@@ -56,6 +56,7 @@ flowchart TB
   COMPOSE --> CADDY
   MGR -.->|"CLI docker or HTTP proxy"| DSP
   CTRL -->|"HTTP :2375 (control-internal)"| DSP
+  CTRL -.->|"GET /api/ps (3s)"| OLLAMA
   ENV -.-> COMPOSE
   CFG -.-> BIFROST
   CFG -.-> CADDY
@@ -123,3 +124,6 @@ flowchart TB
 | `stack-control` / `docker-socket-proxy` | `0.25` ea | `128M` / `64M` | — |
 
 Total Langfuse v4 stack RAM ceiling: `1G + 1G + 1536M + 512M + 256M = 4.25 GiB`.
+
+- **Profile sync**: `STACK_PROFILE` in `.env` is exposed via Caddy `/config.json` (`stack_profile`); `stack-control` detects the active Ollama service label (`ollama-gpu`/`ollama-cpu`/`ollama-gpu-amd`) and returns `detected_profile` in `GET /api/control/metrics`.
+- **Folders & Volumes**: See [`docs/folders-and-volumes.md`](../folders-and-volumes.md) for the complete host bind-mount and Docker named-volume inventory.

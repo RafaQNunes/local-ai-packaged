@@ -1,10 +1,11 @@
-# MyHub (`localai`) — Self-Hosted AI Stack
+# Self-Hosted AI Stack
 
 Docker Compose (`-p localai`) stack bundling local LLM inference (**Ollama**), a Go AI gateway (**Bifrost**), chat UI (**Open WebUI**), workflow/agent builders (**n8n**, **Langflow**), data/search stores (**Supabase**, **Qdrant**, **Neo4j**, **SearXNG**, **Valkey/Redis**), observability (**Langfuse v4**), and **Caddy** reverse proxy + static landing dashboard.
 
 Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packaged/) and [n8n-io/self-hosted-ai-starter-kit](https://github.com/n8n-io/self-hosted-ai-starter-kit).
 
 - **Step-by-step setup tutorial**: [docs/setup-tutorial.md](docs/setup-tutorial.md)
+- **Folders & Docker volumes inventory**: [docs/folders-and-volumes.md](docs/folders-and-volumes.md)
 - **Architecture & runbook**: [docs/codebase-map/INDEX.md](docs/codebase-map/INDEX.md)
 - **Windows WSL 2 memory example**: [docs/.wslconfig.example](docs/.wslconfig.example)
 
@@ -40,11 +41,12 @@ Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packa
    - **Langfuse v4**: `CLICKHOUSE_PASSWORD`, `MINIO_ROOT_PASSWORD`, `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `ENCRYPTION_KEY` (must be 64 hex chars)
    - **Bifrost** *(optional)*: `BIFROST_ENCRYPTION_KEY`, `BIFROST_SETUP_TOKEN`, plus post-boot `BIFROST_LANGFUSE_PUBLIC_KEY` / `BIFROST_LANGFUSE_SECRET_KEY` (raw Langfuse v4 keys, no Base64 needed)
    - **Default Ollama models** *(optional)*: `DEFAULT_CHAT_MODEL=gemma4:e2b`, `DEFAULT_EMBEDDING_MODEL=bge-m3`
+   - **Stack profile (`STACK_PROFILE`)**: Leave empty in `.env.example` — `start_services.py` saves your chosen profile (`gpu-nvidia`, `gpu-amd`, `cpu`, or `none`) automatically on first run (or prompts you to pick one when omitted). Passing a different `--profile` later prompts for confirmation before updating `.env` (declining cancels the run).
 2. Validate `.env` and prerequisites without starting containers:
    ```bash
-   python start_services.py --profile gpu-nvidia --check
+   python start_services.py --check
    ```
-3. Start the stack with the matching hardware profile (`gpu-nvidia`, `gpu-amd`, `cpu`, or `none`):
+3. Start the stack (`--profile` is only needed on first run or when switching hardware profiles):
    ```bash
    python start_services.py --profile gpu-nvidia
    ```
@@ -55,7 +57,7 @@ Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packa
 
 ### Dashboard (`dashboard/`)
 
-Zero-dependency static UI served by Caddy at `http://localhost:8090` (`DASHBOARD_PORT`, private) or `https://<DASHBOARD_HOSTNAME>` (public), and usable offline via `file://`. Reads `/config.json` to auto-detect Local vs. Online mode, probes reachability on demand, lists internal DNS/commands, and renders Optional Services controls in private mode.
+Zero-dependency static UI served by Caddy at `http://localhost:8090` (`DASHBOARD_PORT`, private) or `https://<DASHBOARD_HOSTNAME>` (public), and usable offline via `file://`. Reads `/config.json` to auto-detect Local vs. Online mode and configured `STACK_PROFILE`, includes a light/dark theme toggle, and presents a **unified single-card-per-service** layout combining live status, CPU/RAM usage, Ollama VRAM, detected profile badge (warning on mismatch), auto-refresh selector (`15s / 30s / 60s / Off`, paused when tab hidden), and inline Start/Stop controls in private mode.
 
 ### Bifrost AI Gateway (`bifrost/`)
 
@@ -69,20 +71,22 @@ Zero-dependency static UI served by Caddy at `http://localhost:8090` (`DASHBOARD
 
 On startup, `ollama-pull-llama-*` automatically pulls `DEFAULT_CHAT_MODEL` (`gemma4:e2b`) and `DEFAULT_EMBEDDING_MODEL` (`bge-m3`), which are wired as Open WebUI's defaults (`DEFAULT_MODELS` and `EMBEDDING_MODEL` via direct `OLLAMA_BASE_URL`). To route Open WebUI, n8n, or Langflow through Bifrost instead, configure an OpenAI-compatible connection to `http://bifrost:4000/v1` using a Bifrost Virtual Key.
 
-### Optional Services Control (`manage_services.py`)
+### Optional Services Control & Metrics (`manage_services.py`)
 
-Stop or start heavy optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`) independently without editing Compose or `.env` (core `redis`, `caddy`, `db`, and `bifrost` are excluded):
+Stop or start seven optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`, `open-webui`, `n8n`, `supabase-extras`) independently without editing Compose or `.env`. Shared `redis`, `caddy`, `bifrost`, `stack-control`, `docker-socket-proxy`, and core Supabase services (`supabase-db`, `supabase-pooler`, `supabase-envoy`, `supabase-rest`, `supabase-auth`) remain protected:
 
 ```bash
 python manage_services.py status
+python manage_services.py metrics                # Live read-only CPU/RAM, detected profile, Ollama VRAM
 python manage_services.py stop langfuse          # Stops web/worker, then postgres/clickhouse/minio
 python manage_services.py start langfuse         # Starts stores, waits healthy, then web/worker
-python manage_services.py stop neo4j qdrant
+python manage_services.py stop supabase-extras   # Stops Studio/Storage/Realtime/Functions; DB/REST/Auth stay up
+python manage_services.py stop open-webui n8n
 python manage_services.py stop all
 python manage_services.py sync --apply-desired   # Reconcile Docker to dashboard/state/services-state.json
 ```
 
-In `--environment private`, `docker-compose.override.private.yml` adds `docker-socket-proxy` + `stack-control` on an internal network (`control-internal`), exposes Start/Stop/Sync buttons in the Dashboard, sets `restart: unless-stopped` on optional containers, and reconciles saved state on boot (`RECONCILE_ON_START=true`).
+In `--environment private`, `docker-compose.override.private.yml` adds `docker-socket-proxy` + `stack-control` on an internal network (`control-internal`), exposes inline Start/Stop controls, batch actions, and read-only cached `GET /api/control/metrics` (15s TTL) in the Dashboard, sets `restart: unless-stopped` on optional containers, and reconciles saved state on boot (`RECONCILE_ON_START=true`).
 
 ### Langfuse v4 Low-RAM Tuning
 

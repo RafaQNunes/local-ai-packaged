@@ -29,20 +29,23 @@
 - `docker-socket-proxy` (allows only `CONTAINERS=1`, `POST=1`, `ALLOW_START=1`, `ALLOW_STOP=1` on `internal: true` network `control-internal`) and `stack-control` exist **only** in `docker-compose.override.private.yml`.
 - `caddy-addon/private-control.caddy` is bind-mounted over the inert `caddy-addon/dashboard-api/control.conf` only in private mode.
 - `n8n` sets `NODES_EXCLUDE=[]` (`docker-compose.yml:33`) so `LocalFileTrigger` and `ExecuteCommand` work in n8n v2+.
+- `manage_services.py` and `stack-control` protect `redis`, `caddy`, `db`, `supabase-db`, `supabase-pooler`, `supabase-envoy`, `supabase-rest`, `supabase-auth`, `bifrost`, `stack-control`, and `docker-socket-proxy`.
+- See [folders-and-volumes.md](../folders-and-volumes.md) for the read-only inventory of host bind mounts, Docker named volumes, and Supabase database schemas (including the leftover `litellm` schema).
 - `ollama` defaults `CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}` (`docker-compose.yml:48`); never set `CUDA_VISIBLE_DEVICES=""` (hides GPUs).
 
 ## Operational commands (CONFIRMED)
 
 ```bash
-python start_services.py --profile gpu-nvidia --check                     # Preflight check
-python start_services.py --profile gpu-nvidia                             # Start (private)
-python start_services.py --profile gpu-nvidia --environment public        # Public (:80/:443)
-python start_services.py --profile gpu-nvidia --upgrade                   # Pull & restart
-python start_services.py --profile gpu-nvidia --upgrade --update-supabase # + upstream Supabase
-python start_services.py --apply-langfuse [--dry-run]                     # Raw Langfuse v4 keys -> Bifrost OTel
-python manage_services.py status                                          # Optional group status
-python manage_services.py stop|start <neo4j|langflow|qdrant|langfuse|all> # Toggle optional groups
-python manage_services.py sync --apply-desired                            # Reconcile to saved JSON
+python start_services.py --check                                         # Preflight check (uses .env STACK_PROFILE)
+python start_services.py                                                 # Start (private; prompts if STACK_PROFILE empty/mismatch)
+python start_services.py --profile gpu-nvidia --environment public       # Public (:80/:443)
+python start_services.py --upgrade                                       # Pull & restart
+python start_services.py --upgrade --update-supabase                     # + upstream Supabase
+python start_services.py --apply-langfuse [--dry-run]                    # Raw Langfuse v4 keys -> Bifrost OTel
+python manage_services.py status                                         # Optional group status
+python manage_services.py metrics                                        # Live CPU/RAM, detected profile, Ollama VRAM
+python manage_services.py stop|start <group|all>                         # neo4j|langflow|qdrant|langfuse|open-webui|n8n|supabase-extras|all
+python manage_services.py sync --apply-desired                           # Reconcile to saved JSON
 ```
 
 ## Resolved from previous audit (2026-12-27)

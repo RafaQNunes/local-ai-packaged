@@ -91,9 +91,13 @@ Copy-Item .\docs\.wslconfig.example "$env:USERPROFILE\.wslconfig"
 
 Open `$env:USERPROFILE\.wslconfig` (e.g. `C:\Users\<username>\.wslconfig`) and adjust `memory=` (for example `12GB`–`20GB`) and `swap=` to fit your machine. Wait to restart WSL 2 until after installing Docker Desktop, then run `wsl --shutdown` and reopen Docker Desktop.
 
-### 0.4 Choose Your Hardware Profile
+### 0.4 Choose Your Hardware Profile (`STACK_PROFILE`)
 
-You will pass one of these profiles to `start_services.py`:
+`STACK_PROFILE` in `.env` is the single source of truth for your hardware profile (left empty in `.env.example`):
+
+- **First run with `--profile`**: `start_services.py` saves it automatically to `STACK_PROFILE` in `.env` without prompting.
+- **First run without `--profile`**: in an interactive terminal, `start_services.py` asks you to pick one of the four profiles below and saves it to `.env`.
+- **Subsequent runs**: simply run `python start_services.py` (no flag needed). If you pass a different `--profile`, `start_services.py` asks for confirmation before updating `.env`; answering **No** cancels the entire run.
 
 | Profile Flag | When to Use | Ollama Behavior |
 | :--- | :--- | :--- |
@@ -101,6 +105,8 @@ You will pass one of these profiles to `start_services.py`:
 | `--profile gpu-amd` | AMD GPU (Linux ROCm) | Runs `ollama-gpu-amd` (`ollama/ollama:rocm`) |
 | `--profile cpu` | No GPU / fallback CPU inference | Runs `ollama-cpu` |
 | `--profile none` | Native Ollama on host (e.g., Apple Silicon Mac) | Skips Ollama container; set `OLLAMA_BASE_URL=http://host.docker.internal:11434` in `.env` |
+
+For the complete host-folder and Docker named-volume inventory (including Supabase database schemas), see [folders-and-volumes.md](./folders-and-volumes.md).
 
 ### 0.5 What Exists, What Gets Created & Where You Configure Things
 
@@ -505,10 +511,10 @@ Configure the apps **in the order below** so each service's generated keys and U
 ### Step 3.1 — Dashboard (`http://localhost:8090`)
 
 1. Open `http://localhost:8090` in your browser.
-2. Confirm the header shows **Local** mode (detected from Caddy `/config.json`).
-3. Click **Check Status** to probe all running services.
-4. In the **Optional Services** panel, verify `langfuse` is **Running** (if you want observability now) and stop `neo4j`, `langflow`, and `qdrant` if you didn't already in Step 2.3.
-5. Expand **Quick Reference** anytime for one-click copy of stack commands and internal Docker DNS addresses.
+2. Confirm the header shows **Local** mode (detected from Caddy `/config.json`), your configured **Profile** badge (`STACK_PROFILE`), and the **Detected** Ollama profile badge (matching with `✓` or warning in amber on mismatch).
+3. Review the **live usage summary** (active containers, stack RAM, total CPU, and Ollama VRAM via `/api/ps`). Adjust the **Auto** refresh selector (`15s / 30s / 60s / Off`, saved in browser storage and paused when the tab is hidden) and toggle **Light / Dark** theme anytime.
+4. Each service has a **single unified card** with live CPU/RAM metrics, status, links, saved state, and inline **Start / Stop** controls for all 7 optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`, `open-webui`, `n8n`, and `supabase-extras`). Core services (`ollama`, `bifrost`, `supabase-core`, `searxng`) are protected and never stopped.
+5. Expand **Quick Reference** anytime for one-click copy of stack commands (automatically using your configured profile for `docker compose ... down`) and internal Docker DNS addresses.
 
 ---
 
@@ -699,14 +705,19 @@ python manage_services.py stop neo4j langflow qdrant
 ### 5.2 Common Day-2 Commands
 
 ```bash
-# Check optional service group status
+# Check optional service group status or live resource metrics
 python manage_services.py status
+python manage_services.py metrics
 
-# Pull updated container images & restart (keeps your volumes and .env)
-python start_services.py --profile gpu-nvidia --upgrade
+# Stop or start optional groups (including open-webui, n8n, supabase-extras)
+python manage_services.py stop supabase-extras   # Keeps DB, Pooler, Envoy, REST, and Auth running
+python manage_services.py start supabase-extras
+
+# Pull updated container images & restart (uses STACK_PROFILE from .env)
+python start_services.py --upgrade
 
 # Also pull upstream supabase/docker updates
-python start_services.py --profile gpu-nvidia --upgrade --update-supabase
+python start_services.py --upgrade --update-supabase
 
 # Reconcile Docker to dashboard/state/services-state.json
 python manage_services.py sync --apply-desired

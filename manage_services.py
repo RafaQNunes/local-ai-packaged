@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
 """Independent CLI and private HTTP control API for optional MyHub services.
 
-This module manages four memory-intensive optional service groups without
-modifying ``docker-compose.yml`` or ``.env``:
+This module manages seven optional service groups without modifying
+``docker-compose.yml`` or ``.env``:
 
-- ``neo4j``: ``neo4j``
+- ``neo4j``: ``localai-neo4j-1``
 - ``langflow``: ``langflow``
 - ``qdrant``: ``qdrant``
 - ``langfuse``: stage 1 (``langfuse-postgres``, ``langfuse-clickhouse``,
   ``langfuse-minio``) followed by stage 2 (``langfuse-web``,
   ``langfuse-worker``). The shared ``redis`` container is explicitly excluded
   so ``searxng`` remains unaffected.
+- ``open-webui``: ``open-webui``
+- ``n8n``: ``n8n``
+- ``supabase-extras``: stage 1 (``supabase-imgproxy``, ``supabase-meta``,
+  ``realtime-dev.supabase-realtime``, ``supabase-edge-functions``) followed by
+  stage 2 (``supabase-storage``, ``supabase-studio``). Core Supabase
+  containers (``db``, ``pooler``, ``envoy``, ``rest``, ``auth``) remain
+  protected so Postgres, API, and n8n keep running.
 
 It supports two execution modes:
 
 - Host CLI (default): uses the local ``docker`` binary.
 - Private API server (``serve``): exposes a minimal stdlib HTTP API intended
   to run behind Caddy in private mode against ``docker-socket-proxy``.
+  Includes a read-only cached ``GET /api/control/metrics`` endpoint for live
+  container status, CPU/RAM usage, detected hardware profile, and Ollama VRAM.
 """
 
 from __future__ import annotations
@@ -25,10 +34,12 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -42,6 +53,7 @@ PROJECT_NAME = "localai"
 SCHEMA_VERSION = 1
 DEFAULT_STATE_FILE = Path(__file__).resolve().parent / "dashboard" / "state" / "services-state.json"
 DEFAULT_PROXY_URL = "http://docker-socket-proxy:2375"
+DEFAULT_OLLAMA_URL = "http://ollama:11434"
 DEFAULT_LISTEN_HOST = "0.0.0.0"  # noqa: S104 - container listens on private Docker network
 DEFAULT_LISTEN_PORT = 8095
 DEFAULT_HEALTH_TIMEOUT_SECONDS = 90
@@ -49,7 +61,28 @@ DEFAULT_HEALTH_POLL_SECONDS = 2.0
 DEFAULT_STOP_TIMEOUT_SECONDS = 15
 DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
 DEFAULT_CLI_TIMEOUT_SECONDS = 60.0
+DEFAULT_OLLAMA_TIMEOUT_SECONDS = 3.0
+DEFAULT_METRICS_CACHE_SECONDS = 15.0
+STATS_MAX_WORKERS = 8
 MIN_HEALTH_POLL_SECONDS = 0.05
+
+OLLAMA_SERVICE_TO_PROFILE: dict[str, str] = {
+    "ollama-gpu": "gpu-nvidia",
+    "ollama-cpu": "cpu",
+    "ollama-gpu-amd": "gpu-amd",
+}
+BYTE_UNIT_MULTIPLIERS: dict[str, float] = {
+    "b": 1,
+    "kb": 1000,
+    "mb": 1000**2,
+    "gb": 1000**3,
+    "tb": 1000**4,
+    "kib": 1024,
+    "mib": 1024**2,
+    "gib": 1024**3,
+    "tib": 1024**4,
+}
+HUMAN_BYTES_PATTERN = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)\s*$")
 
 
 @dataclass(frozen=True)
@@ -107,12 +140,56 @@ SERVICE_GROUPS: dict[str, ServiceGroup] = {
         dashboard_services=("langfuse", "minio"),
         wait_for_health=True,
     ),
+    "open-webui": ServiceGroup(
+        name="open-webui",
+        label="Open WebUI",
+        description="Chat UI for local Ollama models and Bifrost gateway.",
+        start_stages=(("open-webui",),),
+        dashboard_services=("open-webui",),
+    ),
+    "n8n": ServiceGroup(
+        name="n8n",
+        label="n8n",
+        description="Workflow automation and AI agent orchestration (pauses webhooks and crons when stopped).",
+        start_stages=(("n8n",),),
+        dashboard_services=("n8n",),
+    ),
+    "supabase-extras": ServiceGroup(
+        name="supabase-extras",
+        label="Supabase Extras",
+        description="Studio, Storage, Realtime, Edge Functions, Meta, and Imgproxy; keeps DB/Pooler/REST/Auth running.",
+        start_stages=(
+            (
+                "supabase-imgproxy",
+                "supabase-meta",
+                "realtime-dev.supabase-realtime",
+                "supabase-edge-functions",
+            ),
+            ("supabase-storage", "supabase-studio"),
+        ),
+        dashboard_services=("supabase",),
+        wait_for_health=True,
+    ),
 }
 
 ALLOWED_CONTAINERS: frozenset[str] = frozenset(
     container for group in SERVICE_GROUPS.values() for container in group.containers
 )
-EXCLUDED_SHARED_CONTAINERS: frozenset[str] = frozenset({"redis", "caddy", "db", "bifrost"})
+EXCLUDED_SHARED_CONTAINERS: frozenset[str] = frozenset(
+    {
+        "redis",
+        "caddy",
+        "db",
+        "supabase-db",
+        "supabase-pooler",
+        "supabase-envoy",
+        "supabase-rest",
+        "supabase-auth",
+        "bifrost",
+        "stack-control",
+        "docker-socket-proxy",
+    }
+)
 
 
 class ControlError(RuntimeError):
@@ -120,7 +197,7 @@ class ControlError(RuntimeError):
 
 
 class ContainerBackend(Protocol):
-    """Backend protocol for inspecting, starting, and stopping containers."""
+    """Backend protocol for inspecting, starting, stopping, and collecting metrics."""
 
     def inspect_container(self, container_name: str) -> dict[str, Any] | None:
         """Return raw Docker inspect JSON for ``container_name``, or ``None`` if missing."""
@@ -130,6 +207,9 @@ class ContainerBackend(Protocol):
 
     def stop_container(self, container_name: str, timeout_seconds: int) -> None:
         """Stop a running container by name with a graceful timeout."""
+
+    def collect_container_metrics(self) -> dict[str, dict[str, Any]]:
+        """Return read-only status and CPU/RAM metrics keyed by container name."""
 
 
 def _validate_container_allowed(container_name: str) -> None:
@@ -197,6 +277,151 @@ def _summarize_group_status(container_states: dict[str, dict[str, Any]]) -> str:
     if running_count == 0:
         return "stopped"
     return "partial"
+
+
+def _compute_cpu_percent(stats: dict[str, Any]) -> float:
+    """Calculate Docker container CPU percentage from a single stats snapshot."""
+    cpu_stats = stats.get("cpu_stats")
+    precpu_stats = stats.get("precpu_stats")
+    if not isinstance(cpu_stats, dict) or not isinstance(precpu_stats, dict):
+        return 0.0
+
+    cpu_usage = cpu_stats.get("cpu_usage")
+    pre_usage = precpu_stats.get("cpu_usage")
+    if not isinstance(cpu_usage, dict) or not isinstance(pre_usage, dict):
+        return 0.0
+
+    total_now = cpu_usage.get("total_usage")
+    total_prev = pre_usage.get("total_usage")
+    sys_now = cpu_stats.get("system_cpu_usage")
+    sys_prev = precpu_stats.get("system_cpu_usage")
+    if not all(isinstance(v, (int, float)) for v in (total_now, total_prev, sys_now, sys_prev)):
+        return 0.0
+
+    cpu_delta = float(total_now) - float(total_prev)
+    system_delta = float(sys_now) - float(sys_prev)
+    if cpu_delta <= 0.0 or system_delta <= 0.0:
+        return 0.0
+
+    online_cpus_raw = cpu_stats.get("online_cpus")
+    percpu = cpu_usage.get("percpu_usage")
+    if isinstance(online_cpus_raw, (int, float)) and online_cpus_raw > 0:
+        online_cpus = float(online_cpus_raw)
+    elif isinstance(percpu, list) and percpu:
+        online_cpus = float(len(percpu))
+    else:
+        online_cpus = 1.0
+
+    return round((cpu_delta / system_delta) * online_cpus * 100.0, 2)
+
+
+def _compute_mem_bytes(stats: dict[str, Any]) -> tuple[int, int | None]:
+    """Extract effective RAM usage (``usage - inactive_file``) and limit in bytes."""
+    mem_stats = stats.get("memory_stats")
+    if not isinstance(mem_stats, dict):
+        return 0, None
+
+    usage_raw = mem_stats.get("usage")
+    usage = int(usage_raw) if isinstance(usage_raw, (int, float)) else 0
+    sub_stats = mem_stats.get("stats")
+    inactive_file = 0
+    if isinstance(sub_stats, dict):
+        raw_inactive = sub_stats.get("inactive_file")
+        if not isinstance(raw_inactive, (int, float)):
+            raw_inactive = sub_stats.get("total_inactive_file")
+        if isinstance(raw_inactive, (int, float)):
+            inactive_file = int(raw_inactive)
+
+    used_bytes = max(0, usage - inactive_file)
+    limit_raw = mem_stats.get("limit")
+    limit_bytes = int(limit_raw) if isinstance(limit_raw, (int, float)) and limit_raw > 0 else None
+    return used_bytes, limit_bytes
+
+
+def _parse_human_bytes(raw: str) -> int:
+    """Parse a human-readable Docker size token (e.g., ``308.7MiB``) into integer bytes."""
+    match = HUMAN_BYTES_PATTERN.match(raw)
+    if not match:
+        return 0
+    number = float(match.group(1))
+    unit = match.group(2).lower()
+    multiplier = BYTE_UNIT_MULTIPLIERS.get(unit, 1.0)
+    return max(0, int(number * multiplier))
+
+
+def _parse_health_from_status_text(status_text: str) -> str | None:
+    """Extract container health string from ``docker ps`` status text if present."""
+    lowered = status_text.lower()
+    for state in ("healthy", "unhealthy", "starting"):
+        if f"({state})" in lowered:
+            return state
+    return None
+
+
+def _detect_profile_from_containers(
+    containers: dict[str, dict[str, Any]],
+) -> tuple[str, str | None]:
+    """Infer active hardware profile from the Compose service label of Ollama."""
+    fallback: tuple[str, str | None] | None = None
+    for info in containers.values():
+        service = info.get("service")
+        if isinstance(service, str) and service in OLLAMA_SERVICE_TO_PROFILE:
+            profile = OLLAMA_SERVICE_TO_PROFILE[service]
+            if info.get("status") == "running":
+                return profile, service
+            if fallback is None:
+                fallback = (profile, service)
+    if fallback is not None:
+        return fallback
+    return "none", None
+
+
+def fetch_ollama_ps(
+    ollama_url: str = DEFAULT_OLLAMA_URL,
+    timeout_seconds: float = DEFAULT_OLLAMA_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Query Ollama ``/api/ps`` for currently loaded models and VRAM usage.
+
+    Always fails gracefully (returning ``reachable: False`` and ``vram_bytes: None``)
+    so an offline or stopped Ollama container never breaks ``/api/control/metrics``.
+    """
+    parsed = urlparse(ollama_url.rstrip("/"))
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return {"reachable": False, "vram_bytes": None, "models": []}
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = f"{parsed.path.rstrip('/')}/api/ps"
+    conn: HTTPConnection = (
+        HTTPSConnection(parsed.hostname, port, timeout=timeout_seconds)
+        if parsed.scheme == "https"
+        else HTTPConnection(parsed.hostname, port, timeout=timeout_seconds)
+    )
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        body = response.read()
+        if response.status != HTTPStatus.OK:
+            return {"reachable": False, "vram_bytes": None, "models": []}
+        payload = json.loads(body.decode("utf-8"))
+    except (HTTPException, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {"reachable": False, "vram_bytes": None, "models": []}
+    finally:
+        conn.close()
+
+    raw_models = payload.get("models") if isinstance(payload, dict) else None
+    models: list[dict[str, Any]] = []
+    total_vram = 0
+    if isinstance(raw_models, list):
+        for entry in raw_models:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or entry.get("model") or "unknown")
+            size_vram_raw = entry.get("size_vram")
+            size_vram = int(size_vram_raw) if isinstance(size_vram_raw, (int, float)) else 0
+            total_vram += max(0, size_vram)
+            models.append({"name": name, "size_vram": max(0, size_vram)})
+
+    return {"reachable": True, "vram_bytes": total_vram, "models": models}
 
 
 class DockerCliBackend:
@@ -286,6 +511,98 @@ class DockerCliBackend:
                 f"Failed to stop '{container_name}': {result.stderr.strip() or 'unknown error'}"
             )
 
+    def collect_container_metrics(self) -> dict[str, dict[str, Any]]:
+        """Collect status and CPU/RAM metrics for ``localai`` containers via Docker CLI."""
+        try:
+            ps_res = subprocess.run(
+                [
+                    "docker",
+                    "ps",
+                    "-a",
+                    "--filter",
+                    f"label=com.docker.compose.project={PROJECT_NAME}",
+                    "--format",
+                    '{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Label "com.docker.compose.service"}}',
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                timeout=self._timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            raise ControlError("Docker CLI ('docker') not found on PATH.") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ControlError("Timed out listing containers.") from exc
+
+        if ps_res.returncode != 0:
+            raise ControlError(
+                f"Failed to list containers: {ps_res.stderr.strip() or 'unknown error'}"
+            )
+
+        metrics: dict[str, dict[str, Any]] = {}
+        running_names: list[str] = []
+        for raw_line in ps_res.stdout.splitlines():
+            parts = raw_line.split("\t")
+            if len(parts) < 4:
+                continue
+            name, state, status_text, service = (p.strip() for p in parts[:4])
+            normalized_state = state.lower() or "unknown"
+            metrics[name] = {
+                "service": service or name,
+                "status": normalized_state,
+                "running": normalized_state == "running",
+                "health": _parse_health_from_status_text(status_text),
+                "cpu_percent": 0.0,
+                "mem_bytes": 0,
+                "mem_limit_bytes": None,
+            }
+            if normalized_state == "running":
+                running_names.append(name)
+
+        if not running_names:
+            return metrics
+
+        try:
+            stats_res = subprocess.run(
+                ["docker", "stats", "--no-stream", "--format", "{{json .}}", *running_names],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                timeout=self._timeout_seconds,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return metrics
+
+        if stats_res.returncode != 0:
+            return metrics
+
+        for raw_line in stats_res.stdout.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            name = str(entry.get("Name") or "").lstrip("/")
+            if name not in metrics:
+                continue
+            cpu_raw = str(entry.get("CPUPerc") or "0").rstrip("%").strip()
+            try:
+                metrics[name]["cpu_percent"] = round(float(cpu_raw), 2)
+            except ValueError:
+                metrics[name]["cpu_percent"] = 0.0
+            mem_usage = str(entry.get("MemUsage") or "")
+            if "/" in mem_usage:
+                used_part, limit_part = mem_usage.split("/", 1)
+                metrics[name]["mem_bytes"] = _parse_human_bytes(used_part)
+                parsed_limit = _parse_human_bytes(limit_part)
+                metrics[name]["mem_limit_bytes"] = parsed_limit if parsed_limit > 0 else None
+
+        return metrics
+
 
 class DockerProxyBackend:
     """Container backend talking to ``tecnativa/docker-socket-proxy`` over HTTP."""
@@ -367,6 +684,92 @@ class DockerProxyBackend:
             f"/containers/{encoded}/stop?t={timeout_seconds}",
             frozenset({HTTPStatus.NO_CONTENT, HTTPStatus.NOT_MODIFIED}),
         )
+
+    def _fetch_single_container_stats(self, container_id: str) -> dict[str, Any] | None:
+        """Fetch a single non-streaming stats snapshot for ``container_id``."""
+        encoded = quote(container_id, safe="")
+        try:
+            raw = self._request(
+                "GET",
+                f"/containers/{encoded}/stats?stream=false",
+                frozenset({HTTPStatus.OK}),
+            )
+        except ControlError:
+            return None
+        if raw is None:
+            return None
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def collect_container_metrics(self) -> dict[str, dict[str, Any]]:
+        """List ``localai`` containers and fetch parallel stats via the Docker socket proxy."""
+        filters_json = json.dumps({"label": [f"com.docker.compose.project={PROJECT_NAME}"]})
+        encoded_filters = quote(filters_json, safe="")
+        raw = self._request(
+            "GET",
+            f"/containers/json?all=1&filters={encoded_filters}",
+            frozenset({HTTPStatus.OK}),
+        )
+        if raw is None:
+            return {}
+        try:
+            listing = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ControlError("Invalid JSON from Docker proxy while listing containers.") from exc
+        if not isinstance(listing, list):
+            return {}
+
+        metrics: dict[str, dict[str, Any]] = {}
+        running_targets: list[tuple[str, str]] = []
+        for item in listing:
+            if not isinstance(item, dict):
+                continue
+            names = item.get("Names")
+            raw_name = (
+                str(names[0]).lstrip("/")
+                if isinstance(names, list) and names
+                else str(item.get("Id") or "")[:12]
+            )
+            if not raw_name:
+                continue
+            labels = item.get("Labels") if isinstance(item.get("Labels"), dict) else {}
+            service = str(labels.get("com.docker.compose.service") or raw_name)
+            state = str(item.get("State") or "unknown").lower()
+            status_text = str(item.get("Status") or "")
+            container_id = str(item.get("Id") or raw_name)
+            metrics[raw_name] = {
+                "service": service,
+                "status": state,
+                "running": state == "running",
+                "health": _parse_health_from_status_text(status_text),
+                "cpu_percent": 0.0,
+                "mem_bytes": 0,
+                "mem_limit_bytes": None,
+            }
+            if state == "running":
+                running_targets.append((raw_name, container_id))
+
+        if running_targets:
+            worker_count = min(STATS_MAX_WORKERS, len(running_targets))
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                future_map = {
+                    name: executor.submit(self._fetch_single_container_stats, cid)
+                    for name, cid in running_targets
+                }
+                for name, future in future_map.items():
+                    stats = future.result()
+                    if stats is None:
+                        continue
+                    cpu_pct = _compute_cpu_percent(stats)
+                    mem_bytes, mem_limit = _compute_mem_bytes(stats)
+                    metrics[name]["cpu_percent"] = cpu_pct
+                    metrics[name]["mem_bytes"] = mem_bytes
+                    metrics[name]["mem_limit_bytes"] = mem_limit
+
+        return metrics
 
 
 def resolve_target_groups(targets: list[str]) -> list[str]:
@@ -451,14 +854,120 @@ class ServiceController:
         health_timeout_seconds: int = DEFAULT_HEALTH_TIMEOUT_SECONDS,
         health_poll_seconds: float = DEFAULT_HEALTH_POLL_SECONDS,
         stop_timeout_seconds: int = DEFAULT_STOP_TIMEOUT_SECONDS,
+        ollama_url: str = DEFAULT_OLLAMA_URL,
+        metrics_cache_seconds: float = DEFAULT_METRICS_CACHE_SECONDS,
     ) -> None:
-        """Initialize the controller with a Docker backend and state file path."""
+        """Initialize the controller with a Docker backend, state file path, and metrics config."""
         self._backend = backend
         self._state_path = state_path
         self._health_timeout_seconds = health_timeout_seconds
         self._health_poll_seconds = max(MIN_HEALTH_POLL_SECONDS, health_poll_seconds)
         self._stop_timeout_seconds = stop_timeout_seconds
+        self._ollama_url = ollama_url
+        self._metrics_cache_seconds = max(0.0, metrics_cache_seconds)
         self._lock = threading.Lock()
+        self._metrics_lock = threading.Lock()
+        self._metrics_cache: dict[str, Any] | None = None
+        self._metrics_cached_at: float = 0.0
+
+    def _invalidate_metrics_cache(self) -> None:
+        """Clear cached read-only metrics after a start/stop/sync mutation."""
+        with self._metrics_lock:
+            self._metrics_cache = None
+            self._metrics_cached_at = 0.0
+
+    def get_metrics(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        """Collect read-only container metrics, detected profile, and Ollama VRAM with caching.
+
+        Never modifies ``services-state.json``. Cached for ``metrics_cache_seconds`` (default 15s)
+        to protect Docker from burst polling across multiple browser tabs.
+        """
+        with self._metrics_lock:
+            now = time.monotonic()
+            if (
+                not force_refresh
+                and self._metrics_cache is not None
+                and (now - self._metrics_cached_at) < self._metrics_cache_seconds
+            ):
+                cached = dict(self._metrics_cache)
+                cached["cached"] = True
+                return cached
+
+            containers = self._backend.collect_container_metrics()
+            ollama = fetch_ollama_ps(self._ollama_url)
+            detected_profile, detected_ollama_service = _detect_profile_from_containers(containers)
+
+            existing = load_state_file(self._state_path)
+            desired = _normalize_desired(existing.get("desired"))
+
+            groups_summary: dict[str, dict[str, Any]] = {}
+            all_in_sync = True
+            for group_name, group in SERVICE_GROUPS.items():
+                group_containers: dict[str, dict[str, Any]] = {}
+                for cname in group.containers:
+                    info = containers.get(cname)
+                    if info is None:
+                        group_containers[cname] = {
+                            "exists": False,
+                            "status": "missing",
+                            "running": False,
+                            "health": None,
+                        }
+                    else:
+                        group_containers[cname] = {
+                            "exists": True,
+                            "status": info["status"],
+                            "running": bool(info["running"]),
+                            "health": info["health"],
+                        }
+                status = _summarize_group_status(group_containers)
+                want_running = desired[group_name]
+                in_sync = status == "running" if want_running else status == "stopped"
+                if not in_sync:
+                    all_in_sync = False
+                groups_summary[group_name] = {
+                    "name": group.name,
+                    "label": group.label,
+                    "description": group.description,
+                    "dashboard_services": list(group.dashboard_services),
+                    "desired": want_running,
+                    "status": status,
+                    "in_sync": in_sync,
+                }
+
+            running_containers = [info for info in containers.values() if info["running"]]
+            total_cpu = round(sum(float(info["cpu_percent"]) for info in running_containers), 2)
+            total_mem = sum(int(info["mem_bytes"]) for info in running_containers)
+            limits = [
+                int(info["mem_limit_bytes"])
+                for info in running_containers
+                if isinstance(info.get("mem_limit_bytes"), int) and info["mem_limit_bytes"] > 0
+            ]
+            host_mem_bytes = max(limits) if limits else None
+
+            payload: dict[str, Any] = {
+                "generated_at": _utc_now_iso(),
+                "cached": False,
+                "detected_profile": detected_profile,
+                "detected_ollama_service": detected_ollama_service,
+                "in_sync": all_in_sync,
+                "desired": desired,
+                "updated_at": existing.get("updated_at"),
+                "updated_by": existing.get("updated_by"),
+                "totals": {
+                    "running": len(running_containers),
+                    "total": len(containers),
+                    "cpu_percent": total_cpu,
+                    "mem_bytes": total_mem,
+                    "host_mem_bytes": host_mem_bytes,
+                },
+                "containers": containers,
+                "ollama": ollama,
+                "groups": groups_summary,
+            }
+            self._metrics_cache = payload
+            self._metrics_cached_at = time.monotonic()
+            return payload
 
     @property
     def state_path(self) -> Path:
@@ -654,6 +1163,7 @@ class ServiceController:
             snapshot = self.build_snapshot(desired=desired, updated_by=updated_by)
             snapshot["actions"] = actions
             write_state_atomic(self._state_path, snapshot)
+            self._invalidate_metrics_cache()
             return snapshot
 
     def sync(
@@ -691,6 +1201,7 @@ class ServiceController:
             if actions:
                 snapshot["actions"] = actions
             write_state_atomic(self._state_path, snapshot)
+            self._invalidate_metrics_cache()
             return snapshot
 
 
@@ -717,16 +1228,27 @@ def make_api_handler(controller: ServiceController) -> type[BaseHTTPRequestHandl
             self.wfile.write(body)
 
         def do_GET(self) -> None:
-            """Handle ``GET /api/control/status``."""
+            """Handle ``GET /api/control/status`` and read-only ``GET /api/control/metrics``."""
             parsed = urlparse(self.path)
-            if parsed.path != "/api/control/status":
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+            if parsed.path == "/api/control/status":
+                try:
+                    snapshot = controller.refresh_status(updated_by="api")
+                    self._send_json(HTTPStatus.OK, snapshot)
+                except ControlError as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
                 return
-            try:
-                snapshot = controller.refresh_status(updated_by="api")
-                self._send_json(HTTPStatus.OK, snapshot)
-            except ControlError as exc:
-                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+
+            if parsed.path == "/api/control/metrics":
+                query = parse_qs(parsed.query)
+                force_refresh = query.get("refresh", ["0"])[0].lower() in {"1", "true", "yes"}
+                try:
+                    payload = controller.get_metrics(force_refresh=force_refresh)
+                    self._send_json(HTTPStatus.OK, payload)
+                except ControlError as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
 
         def do_POST(self) -> None:
             """Handle group start/stop and sync POST endpoints."""
@@ -788,8 +1310,47 @@ def format_status_table(snapshot: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_bytes_human(num_bytes: int | None) -> str:
+    """Format byte counts into concise human-readable strings."""
+    if num_bytes is None:
+        return "n/a"
+    value = float(num_bytes)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024.0 or unit == "TiB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{value:.1f} TiB"
+
+
+def format_metrics_table(payload: dict[str, Any]) -> str:
+    """Format a human-readable live metrics summary for terminal output."""
+    totals = payload["totals"]
+    ollama = payload["ollama"]
+    vram_label = (
+        _format_bytes_human(ollama["vram_bytes"]) if ollama.get("reachable") else "unreachable"
+    )
+    lines = [
+        f"Detected profile: {payload['detected_profile']} | "
+        f"Running: {totals['running']}/{totals['total']} | "
+        f"RAM: {_format_bytes_human(totals['mem_bytes'])} | "
+        f"CPU: {totals['cpu_percent']:.1f}% | "
+        f"Ollama VRAM: {vram_label}",
+        "",
+        f"{'CONTAINER':<32} {'STATE':<10} {'HEALTH':<10} {'CPU%':>6} {'RAM':>11}",
+        "-" * 74,
+    ]
+    for name in sorted(payload["containers"]):
+        info = payload["containers"][name]
+        lines.append(
+            f"{name:<32} {info['status']:<10} {(info['health'] or '-'):<10} "
+            f"{info['cpu_percent']:>5.1f}% {_format_bytes_human(info['mem_bytes']):>11}"
+        )
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for ``manage_services.py``."""
+    valid_group_help = ", ".join([*SERVICE_GROUPS.keys(), "all"])
     parser = argparse.ArgumentParser(
         description="Manage optional MyHub (localai) Docker service groups independently."
     )
@@ -804,21 +1365,27 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser = subparsers.add_parser("status", help="Inspect optional service groups.")
     status_parser.add_argument("--json", action="store_true", help="Print status as JSON.")
 
+    metrics_parser = subparsers.add_parser(
+        "metrics", help="Show live read-only status, CPU/RAM usage, detected profile, and VRAM."
+    )
+    metrics_parser.add_argument("--json", action="store_true", help="Print metrics as JSON.")
+    metrics_parser.add_argument(
+        "--ollama-url",
+        default=os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"),
+        help="Ollama base URL for /api/ps VRAM query (default: http://127.0.0.1:11434).",
+    )
+
     start_parser = subparsers.add_parser(
         "start", help="Start one or more optional groups (or 'all')."
     )
-    start_parser.add_argument(
-        "groups", nargs="+", help="Group names: neo4j, langflow, qdrant, langfuse, all."
-    )
+    start_parser.add_argument("groups", nargs="+", help=f"Group names: {valid_group_help}.")
     start_parser.add_argument(
         "--dry-run", action="store_true", help="Print planned actions without executing."
     )
     start_parser.add_argument("--json", action="store_true", help="Print result as JSON.")
 
     stop_parser = subparsers.add_parser("stop", help="Stop one or more optional groups (or 'all').")
-    stop_parser.add_argument(
-        "groups", nargs="+", help="Group names: neo4j, langflow, qdrant, langfuse, all."
-    )
+    stop_parser.add_argument("groups", nargs="+", help=f"Group names: {valid_group_help}.")
     stop_parser.add_argument(
         "--dry-run", action="store_true", help="Print planned actions without executing."
     )
@@ -859,6 +1426,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--proxy-url",
         default=os.environ.get("DOCKER_PROXY_URL", DEFAULT_PROXY_URL),
         help=f"Docker socket proxy base URL (default: {DEFAULT_PROXY_URL}).",
+    )
+    serve_parser.add_argument(
+        "--ollama-url",
+        default=os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL),
+        help=f"Ollama base URL for /api/ps VRAM query (default: {DEFAULT_OLLAMA_URL}).",
     )
     serve_parser.add_argument(
         "--reconcile-on-start",
@@ -925,11 +1497,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "serve":
             backend: ContainerBackend = DockerProxyBackend(proxy_url=args.proxy_url)
-            controller = ServiceController(backend=backend, state_path=args.state_file)
+            controller = ServiceController(
+                backend=backend,
+                state_path=args.state_file,
+                ollama_url=args.ollama_url,
+            )
             server = ThreadingHTTPServer((args.host, args.port), make_api_handler(controller))
             sys.stdout.write(
                 f"[stack-control] Listening on http://{args.host}:{args.port} "
-                f"(proxy={args.proxy_url}, state={args.state_file}, "
+                f"(proxy={args.proxy_url}, ollama={args.ollama_url}, state={args.state_file}, "
                 f"reconcile_on_start={args.reconcile_on_start})\n"
             )
             sys.stdout.flush()
@@ -946,6 +1522,19 @@ def main(argv: list[str] | None = None) -> int:
                 pass
             finally:
                 server.server_close()
+            return 0
+
+        if args.command == "metrics":
+            controller = ServiceController(
+                backend=DockerCliBackend(),
+                state_path=args.state_file,
+                ollama_url=args.ollama_url,
+            )
+            result = controller.get_metrics(force_refresh=True)
+            if args.json:
+                sys.stdout.write(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+            else:
+                sys.stdout.write(format_metrics_table(result) + "\n")
             return 0
 
         controller = ServiceController(backend=DockerCliBackend(), state_path=args.state_file)

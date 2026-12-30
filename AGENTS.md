@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for coding agents in this repository (`CLAUDE.md` delegates here via `@AGENTS.md`).
-Architecture map & runbook: [`docs/codebase-map/INDEX.md`](docs/codebase-map/INDEX.md) (stores, secrets & commands in [`08-key-concepts.md`](docs/codebase-map/08-key-concepts.md)).
+Architecture map & runbook: [`docs/codebase-map/INDEX.md`](docs/codebase-map/INDEX.md) (stores, secrets & commands in [`08-key-concepts.md`](docs/codebase-map/08-key-concepts.md); host folders & Docker volumes inventory in [`docs/folders-and-volumes.md`](docs/folders-and-volumes.md)).
 
 ## Overview
 
@@ -10,15 +10,16 @@ Docker Compose (`-p localai`) self-hosted AI stack: **Supabase** (`./supabase/do
 ## Commands
 
 ```bash
-python start_services.py --profile gpu-nvidia --check                     # Read-only preflight
-python start_services.py --profile gpu-nvidia                             # Start (cpu|gpu-nvidia|gpu-amd|none)
-python start_services.py --profile gpu-nvidia --environment public        # Caddy :80/:443 only
-python start_services.py --profile gpu-nvidia --upgrade                   # Pull images & restart
-python start_services.py --profile gpu-nvidia --upgrade --update-supabase # Also pull upstream supabase/docker
-python start_services.py --apply-langfuse [--dry-run]                     # Validate raw Langfuse v4 keys, toggle Bifrost OTel, recreate bifrost
-python manage_services.py status                                          # Optional groups status + JSON snapshot
-python manage_services.py stop|start <neo4j|langflow|qdrant|langfuse|all> # Toggle optional groups (staged for langfuse)
-python manage_services.py sync --apply-desired                            # Reconcile Docker to dashboard/state/services-state.json
+python start_services.py --check                                         # Read-only preflight (uses .env STACK_PROFILE)
+python start_services.py                                                 # Start (reads STACK_PROFILE; prompts if empty/mismatch)
+python start_services.py --profile gpu-nvidia --environment public       # Caddy :80/:443 only
+python start_services.py --upgrade                                       # Pull images & restart
+python start_services.py --upgrade --update-supabase                     # Also pull upstream supabase/docker
+python start_services.py --apply-langfuse [--dry-run]                    # Validate raw Langfuse v4 keys, toggle Bifrost OTel, recreate bifrost
+python manage_services.py status                                         # Optional groups status + JSON snapshot
+python manage_services.py metrics [--json]                               # Read-only live status, CPU/RAM, detected profile, Ollama VRAM
+python manage_services.py stop|start <group|all>                         # Toggle neo4j|langflow|qdrant|langfuse|open-webui|n8n|supabase-extras|all
+python manage_services.py sync --apply-desired                           # Reconcile Docker to dashboard/state/services-state.json
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down
 ```
 
@@ -52,8 +53,10 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 - **Separate Data Stores**: `db` = Supabase + n8n (`public`); `postgres` (`postgres:17`) = Langfuse v4 only; `bifrost_data` = Bifrost SQLite (`config.db`/`logs.db`); `langflow` = SQLite (`langflow.db`). Never mix Postgres backups/migrations.
 - **Immutable Secrets**: Never rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`/`SECRET_KEY_BASE`, or `BIFROST_ENCRYPTION_KEY` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD`.
-- **Shared Redis & Core Exclusions**: `redis` (`valkey:8-alpine`) serves Langfuse and SearXNG (DB `/0`) with empty auth (`REDIS_AUTH`). Update `REDIS_AUTH` and `searxng/settings-base.yml` together if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, and `bifrost`.
-- **Private-Only Control Plane**: `docker-socket-proxy` and `stack-control` exist strictly in `docker-compose.override.private.yml` on internal network `control-internal`, mounting `caddy-addon/private-control.caddy` only in private mode. Keep `bifrost` off `control-internal`.
+- **Profile Source of Truth**: `STACK_PROFILE` in `.env` (left empty in `.env.example`). Passing `--profile` when `.env` is empty saves it automatically; omitting both prompts interactively; passing a conflicting `--profile` asks confirmation and cancels if declined (exit 1). Caddy exposes `stack_profile` in `/config.json`; `stack-control` reports `detected_profile` from Ollama's service label in `GET /api/control/metrics`.
+- **Shared Redis & Core Exclusions**: `redis` (`valkey:8-alpine`) serves Langfuse and SearXNG (DB `/0`) with empty auth (`REDIS_AUTH`). Update `REDIS_AUTH` and `searxng/settings-base.yml` together if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `supabase-db`, `supabase-pooler`, `supabase-envoy`, `supabase-rest`, `supabase-auth`, `bifrost`, `stack-control`, and `docker-socket-proxy`.
+- **Private-Only Control Plane**: `docker-socket-proxy` and `stack-control` exist strictly in `docker-compose.override.private.yml` on internal network `control-internal`, mounting `caddy-addon/private-control.caddy` only in private mode. Keep `bifrost` off `control-internal`. `GET /api/control/metrics` is read-only (cached 15s, never writes `services-state.json`).
+- **Docs & Review**: Keep [`docs/folders-and-volumes.md`](docs/folders-and-volumes.md) updated whenever bind mounts, named volumes, or primary database schemas change (reviewed alongside `docs/codebase-map/`).
 - **Container DNS & Naming**: Inside containers, use internal DNS names (never `localhost`). Do not rename services (`Caddyfile`, `searxng/settings-base.yml`, `start_services.py`, `manage_services.py`, and `dashboard/app.js` depend on them).
 - **Ollama GPU**: Never set `CUDA_VISIBLE_DEVICES=""` (hides all GPUs); leave unset or pass indices.
 - **Public Exposure**: Set `LANGFLOW_AUTO_LOGIN=false`, `LANGFLOW_SUPERUSER`, `LANGFLOW_SUPERUSER_PASSWORD`, `LANGFLOW_SECRET_KEY`, and `NEXTAUTH_URL=https://...`. Uncomment `{$BIFROST_HOSTNAME}` in `Caddyfile` only after enabling Bifrost dashboard auth.

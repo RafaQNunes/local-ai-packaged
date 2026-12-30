@@ -15,8 +15,8 @@ Bootstraps and manages a self-hosted AI and low-code stack under Docker Compose 
 
 ## Entry points
 
-- **Stack bootstrap**: `python start_services.py --profile {cpu|gpu-nvidia|gpu-amd|none} [--environment private|public] [--check] [--upgrade] [--update-supabase]`
-- **Optional group CLI**: `python manage_services.py {status|start|stop|sync|serve}`
+- **Stack bootstrap**: `python start_services.py [--profile {cpu|gpu-nvidia|gpu-amd|none}] [--environment private|public] [--check] [--upgrade] [--update-supabase]` (`STACK_PROFILE` in `.env` is single source of truth)
+- **Optional group CLI**: `python manage_services.py {status|metrics|start|stop|sync|serve}`
 - **Web edge**: Caddy `http://localhost:8090` (private) or `https://<DASHBOARD_HOSTNAME>` (public), plus service ports on `127.0.0.1` in private mode.
 
 ## Primary data stores
@@ -41,7 +41,7 @@ Bootstraps and manages a self-hosted AI and low-code stack under Docker Compose 
 
 1. **Unified single-pass Compose startup** (`start_services.py`): writes a scoped `supabase/docker/.env` and starts `docker-compose.yml` (which `include:`s Supabase) with health-based `depends_on` (`db` → Supabase/`n8n`, `redis` → `searxng`/Langfuse, `bifrost` → `open-webui`).
 2. **Private vs. public exposure**: private binds every port (including Caddy & Supabase `api-gw`/`supavisor`) strictly to `127.0.0.1` and adds `docker-socket-proxy` + `stack-control` on `control-internal`; public resets `api-gw` & `supavisor` ports and exposes only Caddy `:80/:443`.
-3. **Optional-group lifecycle**: `manage_services.py` controls 4 heavy groups (`neo4j`, `langflow`, `qdrant`, `langfuse`) with staged health waits and startup reconciliation (`RECONCILE_ON_START=true`).
+3. **Optional-group lifecycle & live metrics**: `manage_services.py` controls 7 groups (`neo4j`, `langflow`, `qdrant`, `langfuse`, `open-webui`, `n8n`, `supabase-extras`) with staged health waits, startup reconciliation (`RECONCILE_ON_START=true`), and a read-only cached `GET /api/control/metrics` endpoint (status, CPU/RAM, detected Ollama profile, VRAM).
 
 ## If you remember only 5 things
 

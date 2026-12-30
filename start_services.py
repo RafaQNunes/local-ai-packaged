@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
+import os
 import platform
 import re
 import secrets
@@ -22,7 +24,11 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+
+VALID_PROFILES: tuple[str, ...] = ("cpu", "gpu-nvidia", "gpu-amd", "none")
+CONFIRM_YES_VALUES: frozenset[str] = frozenset({"y", "yes", "s", "sim"})
 
 OPTIONAL_SUPABASE_ONLY_KEYS: frozenset[str] = frozenset(
     {
@@ -174,6 +180,233 @@ def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
                 value = value[1:-1]
             values[key] = value
     return values
+
+
+def set_env_value(
+    env_path: Path | str,
+    key: str,
+    value: str,
+    *,
+    repo_root: Path | None = None,
+) -> None:
+    """
+    Atomically set or append ``KEY=VALUE`` in an env file while preserving comments.
+
+    Replaces the active ``KEY=...`` line (including empty ``KEY=``) in place or
+    appends ``KEY=VALUE`` to the end when missing. Never prints other env values.
+
+    Args:
+        env_path: Path to the target ``.env`` file.
+        key: Environment variable name to update.
+        value: Unquoted value to write.
+        repo_root: Allowed repository root directory (defaults to the script directory).
+
+    Raises:
+        FileNotFoundError: If ``env_path`` does not exist.
+        ValueError: If ``env_path`` escapes the repository root or uses symlinks.
+    """
+    resolved = _resolve_repo_file(env_path, repo_root=repo_root)
+    if not resolved.exists():
+        raise FileNotFoundError(f"Env file not found: {resolved}")
+
+    key_pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+    raw_lines = resolved.read_text(encoding="utf-8").splitlines()
+    updated_lines: list[str] = []
+    replaced = False
+
+    for line in raw_lines:
+        if not line.lstrip().startswith("#") and key_pattern.match(line):
+            if not replaced:
+                updated_lines.append(f"{key}={value}")
+                replaced = True
+            continue
+        updated_lines.append(line)
+
+    if not replaced:
+        if updated_lines and updated_lines[-1].strip():
+            updated_lines.append("")
+        updated_lines.append(f"{key}={value}")
+
+    temp_path = resolved.with_name(f".{resolved.name}.{os.getpid()}.tmp")
+    serialized = "\n".join(updated_lines) + "\n"
+    try:
+        temp_path.write_text(serialized, encoding="utf-8", newline="\n")
+        temp_path.replace(resolved)
+    finally:
+        if temp_path.exists():
+            with contextlib.suppress(OSError):
+                temp_path.unlink()
+
+
+def _prompt_for_profile(
+    prompt_fn: Callable[[str], str],
+) -> str:
+    """
+    Interactively demand the user choose one valid hardware profile.
+
+    Args:
+        prompt_fn: Input function (defaults to ``input`` in CLI usage).
+
+    Returns:
+        Selected profile name from ``VALID_PROFILES``.
+
+    Raises:
+        SystemExit: Exit code 1 if the user cancels the selection.
+    """
+    options_text = "\n".join(
+        f"  {index}) {name}" for index, name in enumerate(VALID_PROFILES, start=1)
+    )
+    _emit("No STACK_PROFILE is configured in .env and --profile was not provided.")
+    _emit("Choose a hardware profile to save in .env:")
+    _emit(options_text)
+
+    while True:
+        try:
+            answer = prompt_fn("Enter number (1-4) or profile name ('q' to cancel): ").strip()
+        except EOFError:
+            _emit_error("Error: Profile selection cancelled (EOF).")
+            raise SystemExit(1) from None
+
+        lowered = answer.lower()
+        if lowered in {"q", "quit", "exit", "cancel"}:
+            _emit_error("Operation cancelled by user.")
+            raise SystemExit(1)
+        if lowered in VALID_PROFILES:
+            return lowered
+        if lowered.isdigit():
+            idx = int(lowered) - 1
+            if 0 <= idx < len(VALID_PROFILES):
+                return VALID_PROFILES[idx]
+        _emit(f"Invalid selection '{answer}'. Choose one of: {', '.join(VALID_PROFILES)}.")
+
+
+def resolve_and_sync_stack_profile(
+    cli_profile: str | None,
+    env_path: Path | str = ".env",
+    *,
+    read_only: bool = False,
+    interactive: bool | None = None,
+    prompt_fn: Callable[[str], str] = input,
+    repo_root: Path | None = None,
+) -> tuple[str, str]:
+    """
+    Resolve the hardware profile using ``.env`` ``STACK_PROFILE`` as single source of truth.
+
+    Behavior:
+    - Invalid ``STACK_PROFILE`` in ``.env``: exits with status 1.
+    - Missing/empty ``STACK_PROFILE`` in ``.env``:
+      - If ``--profile`` was provided: writes it automatically to ``.env`` (unless ``read_only``).
+      - If ``--profile`` was omitted: in ``read_only`` mode warns and returns ``("", "unset")``;
+        in interactive mode demands the user choose a profile and writes it to ``.env``;
+        in non-interactive mode exits with status 1.
+    - Valid ``STACK_PROFILE=A`` in ``.env``:
+      - If ``--profile`` is omitted or equals ``A``: returns ``(A, ".env")``.
+      - If ``--profile B`` differs from ``A``:
+        - In ``read_only`` mode: warns and returns ``(B, "cli (check)")`` without writing.
+        - In non-interactive mode: exits with status 1.
+        - In interactive mode: asks confirmation; declining cancels the process (exit 1)
+          without modifying ``.env``; accepting updates ``STACK_PROFILE=B`` in ``.env``.
+
+    Args:
+        cli_profile: Optional explicit ``--profile`` argument value.
+        env_path: Path to root ``.env``.
+        read_only: When ``True`` (e.g., ``--check``), never prompt or write ``.env``.
+        interactive: Override TTY detection (``None`` uses ``sys.stdin.isatty()``).
+        prompt_fn: Input callable for interactive prompts.
+        repo_root: Allowed repository root directory.
+
+    Returns:
+        Tuple of ``(resolved_profile, source_label)``.
+
+    Raises:
+        SystemExit: Exit code 1 on invalid profile, missing choice, or user cancellation.
+    """
+    if cli_profile is not None and cli_profile not in VALID_PROFILES:
+        _emit_error(
+            f"Error: Invalid --profile '{cli_profile}'. Valid values: {', '.join(VALID_PROFILES)}."
+        )
+        raise SystemExit(1)
+
+    env_file = Path(env_path)
+    env_values = parse_env_file(env_file) if env_file.exists() else {}
+    env_profile = env_values.get("STACK_PROFILE", "").strip()
+    is_interactive = sys.stdin.isatty() if interactive is None else interactive
+
+    if env_profile and env_profile not in VALID_PROFILES:
+        _emit_error(
+            f"Error: Invalid STACK_PROFILE '{env_profile}' in {env_file}. "
+            f"Valid values: {', '.join(VALID_PROFILES)}."
+        )
+        raise SystemExit(1)
+
+    if not env_profile:
+        if cli_profile is not None:
+            if read_only:
+                _emit(
+                    f"Info: STACK_PROFILE is not set in {env_file} yet; "
+                    f"running with --profile '{cli_profile}' would save it automatically."
+                )
+                return cli_profile, "cli (check)"
+            if env_file.exists():
+                set_env_value(env_file, "STACK_PROFILE", cli_profile, repo_root=repo_root)
+                _emit(f"Saved STACK_PROFILE={cli_profile} to {env_file}.")
+            return cli_profile, "cli->.env"
+
+        if read_only:
+            _emit(
+                f"Warning: STACK_PROFILE is not set in {env_file} and --profile was not provided. "
+                f"Set STACK_PROFILE to one of: {', '.join(VALID_PROFILES)}."
+            )
+            return "", "unset"
+
+        if not is_interactive:
+            _emit_error(
+                f"Error: STACK_PROFILE is not set in {env_file} and --profile was not provided. "
+                f"Pass --profile <{'|'.join(VALID_PROFILES)}> or set STACK_PROFILE in .env."
+            )
+            raise SystemExit(1)
+
+        chosen = _prompt_for_profile(prompt_fn)
+        if env_file.exists():
+            set_env_value(env_file, "STACK_PROFILE", chosen, repo_root=repo_root)
+            _emit(f"Saved STACK_PROFILE={chosen} to {env_file}.")
+        return chosen, "prompt->.env"
+
+    if cli_profile is None or cli_profile == env_profile:
+        return env_profile, ".env"
+
+    if read_only:
+        _emit(
+            f"Warning: STACK_PROFILE in {env_file} is '{env_profile}', "
+            f"but '--profile {cli_profile}' was provided (--check does not modify .env)."
+        )
+        return cli_profile, "cli (check)"
+
+    if not is_interactive:
+        _emit_error(
+            f"Error: STACK_PROFILE in {env_file} is '{env_profile}', but '--profile {cli_profile}' "
+            "was requested in a non-interactive terminal. Update STACK_PROFILE in .env manually "
+            "or run interactively to confirm."
+        )
+        raise SystemExit(1)
+
+    try:
+        answer = prompt_fn(
+            f"STACK_PROFILE in {env_file.name} is set to '{env_profile}', "
+            f"but '--profile {cli_profile}' was requested. "
+            f"Do you want to run with '{cli_profile}' and update {env_file.name}? [y/N]: "
+        ).strip()
+    except EOFError:
+        _emit_error("Operation cancelled (EOF).")
+        raise SystemExit(1) from None
+
+    if answer.lower() not in CONFIRM_YES_VALUES:
+        _emit_error("Operation cancelled by user. .env and containers were not modified.")
+        raise SystemExit(1)
+
+    set_env_value(env_file, "STACK_PROFILE", cli_profile, repo_root=repo_root)
+    _emit(f"Updated STACK_PROFILE={cli_profile} in {env_file}.")
+    return cli_profile, "cli->.env"
 
 
 def validate_langfuse_key_pair(
@@ -1300,9 +1533,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--profile",
-        choices=["cpu", "gpu-nvidia", "gpu-amd", "none"],
-        default="cpu",
-        help="Profile to use for Docker Compose",
+        choices=list(VALID_PROFILES),
+        default=None,
+        help="Hardware profile override (defaults to STACK_PROFILE in .env; prompts if missing or mismatched)",
     )
     parser.add_argument(
         "--environment",
@@ -1363,9 +1596,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.init_env:
         init_env_file()
         if not args.check:
+            next_profile = args.profile or "<cpu|gpu-nvidia|gpu-amd|none>"
             _emit(
                 f"Next step: review optional settings in .env, then run "
-                f"'python start_services.py --profile {args.profile} --check'."
+                f"'python start_services.py --profile {next_profile} --check'."
             )
             return 0
 
@@ -1377,10 +1611,23 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.check:
+        resolved_profile, profile_source = resolve_and_sync_stack_profile(
+            args.profile,
+            env_path=".env",
+            read_only=True,
+        )
+        if resolved_profile:
+            _emit(f"Stack profile: {resolved_profile} (source: {profile_source})")
         run_preflight_checks(environment=args.environment)
         return 0
 
     validate_env_file(environment=args.environment)
+    profile, profile_source = resolve_and_sync_stack_profile(
+        args.profile,
+        env_path=".env",
+        read_only=False,
+    )
+    _emit(f"Using stack profile: {profile} (source: {profile_source})")
     sync_status = apply_bifrost_langfuse_config(
         environment=args.environment,
         recreate_container=False,
@@ -1395,10 +1642,10 @@ def main(argv: list[str] | None = None) -> int:
     generate_searxng_secret_key()
 
     if args.upgrade:
-        pull_images(args.profile, args.environment)
+        pull_images(profile, args.environment)
 
-    stop_existing_containers(args.profile, args.environment)
-    start_local_ai(args.profile, args.environment)
+    stop_existing_containers(profile, args.environment)
+    start_local_ai(profile, args.environment)
     refresh_optional_services_state()
 
     env = parse_env_file(".env")

@@ -1,3 +1,5 @@
+
+
 """Configuration integrity and bootstrap validation tests for MyHub (localai)."""
 
 from __future__ import annotations
@@ -741,3 +743,126 @@ def test_validate_env_file_warns_on_all_zero_encryption_key(
     assert "0" * 64 not in stdout
     assert "625729a08b95bf1b7ff351a663f3a23c" not in stdout
     assert "850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907" not in stdout
+
+
+def test_profile_and_metrics_config_invariants() -> None:
+    """Verify STACK_PROFILE empty default, Caddy exposure, and OLLAMA_URL wiring."""
+    env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "\nSTACK_PROFILE=\n" in env_example
+
+    compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "STACK_PROFILE=${STACK_PROFILE:-}" in compose
+
+    private_override = (
+        (REPO_ROOT / "docker-compose.override.private.yml")
+        .read_text(encoding="utf-8")
+        .replace("\r\n", "\n")
+    )
+    assert "OLLAMA_URL=http://ollama:11434" in private_override
+
+    caddyfile = (REPO_ROOT / "Caddyfile").read_text(encoding="utf-8")
+    assert '"stack_profile":"{$STACK_PROFILE}"' in caddyfile
+
+
+def test_set_env_value_replaces_appends_and_preserves_comments(tmp_path: Path) -> None:
+    """set_env_value must update existing keys, append missing ones, and preserve comments."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# Keep this comment\nSTACK_PROFILE=\nOTHER_KEY=keep\n",
+        encoding="utf-8",
+    )
+
+    start_services.set_env_value(env_file, "STACK_PROFILE", "gpu-nvidia", repo_root=tmp_path)
+    content = env_file.read_text(encoding="utf-8")
+    assert "# Keep this comment\n" in content
+    assert "STACK_PROFILE=gpu-nvidia\n" in content
+    assert "OTHER_KEY=keep\n" in content
+
+    start_services.set_env_value(env_file, "STACK_PROFILE", "cpu", repo_root=tmp_path)
+    assert "STACK_PROFILE=cpu\n" in env_file.read_text(encoding="utf-8")
+
+    start_services.set_env_value(env_file, "NEW_KEY", "abc", repo_root=tmp_path)
+    assert "NEW_KEY=abc\n" in env_file.read_text(encoding="utf-8")
+
+
+def test_resolve_stack_profile_empty_env_behaviors(tmp_path: Path) -> None:
+    """Empty STACK_PROFILE auto-writes explicit --profile, prompts when omitted, or exits non-TTY."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("STACK_PROFILE=\n", encoding="utf-8")
+
+    # --check never writes.
+    profile, source = start_services.resolve_and_sync_stack_profile(
+        "gpu-nvidia", env_file, read_only=True, repo_root=tmp_path
+    )
+    assert (profile, source) == ("gpu-nvidia", "cli (check)")
+    assert start_services.parse_env_file(env_file).get("STACK_PROFILE") == ""
+
+    # Explicit --profile writes automatically without prompting.
+    profile, source = start_services.resolve_and_sync_stack_profile(
+        "gpu-nvidia",
+        env_file,
+        read_only=False,
+        interactive=False,
+        prompt_fn=lambda _: pytest.fail("Should not prompt when --profile is given on empty .env"),
+        repo_root=tmp_path,
+    )
+    assert (profile, source) == ("gpu-nvidia", "cli->.env")
+    assert start_services.parse_env_file(env_file)["STACK_PROFILE"] == "gpu-nvidia"
+
+    # Reset to empty: omitted --profile in non-interactive mode must fail.
+    env_file.write_text("STACK_PROFILE=\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc_info:
+        start_services.resolve_and_sync_stack_profile(
+            None, env_file, read_only=False, interactive=False, repo_root=tmp_path
+        )
+    assert exc_info.value.code == 1
+
+    # Omitted --profile in interactive mode demands choice and writes it.
+    answers = iter(["invalid", "2"])
+    profile, source = start_services.resolve_and_sync_stack_profile(
+        None,
+        env_file,
+        read_only=False,
+        interactive=True,
+        prompt_fn=lambda _: next(answers),
+        repo_root=tmp_path,
+    )
+    assert (profile, source) == ("gpu-nvidia", "prompt->.env")
+    assert start_services.parse_env_file(env_file)["STACK_PROFILE"] == "gpu-nvidia"
+
+
+def test_resolve_stack_profile_mismatch_confirmation_and_cancel(tmp_path: Path) -> None:
+    """Mismatch must cancel on decline/non-TTY and update .env only on explicit confirmation."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("STACK_PROFILE=gpu-nvidia\n", encoding="utf-8")
+
+    # Matching or omitted returns .env silently.
+    assert start_services.resolve_and_sync_stack_profile(
+        None, env_file, interactive=False, repo_root=tmp_path
+    ) == ("gpu-nvidia", ".env")
+    assert start_services.resolve_and_sync_stack_profile(
+        "gpu-nvidia", env_file, interactive=False, repo_root=tmp_path
+    ) == ("gpu-nvidia", ".env")
+
+    # Non-TTY mismatch cancels without modifying .env.
+    with pytest.raises(SystemExit) as exc_nontty:
+        start_services.resolve_and_sync_stack_profile(
+            "cpu", env_file, interactive=False, repo_root=tmp_path
+        )
+    assert exc_nontty.value.code == 1
+    assert start_services.parse_env_file(env_file)["STACK_PROFILE"] == "gpu-nvidia"
+
+    # Interactive decline cancels entire process without modifying .env.
+    with pytest.raises(SystemExit) as exc_no:
+        start_services.resolve_and_sync_stack_profile(
+            "cpu", env_file, interactive=True, prompt_fn=lambda _: "n", repo_root=tmp_path
+        )
+    assert exc_no.value.code == 1
+    assert start_services.parse_env_file(env_file)["STACK_PROFILE"] == "gpu-nvidia"
+
+    # Interactive confirm updates .env and proceeds.
+    profile, source = start_services.resolve_and_sync_stack_profile(
+        "cpu", env_file, interactive=True, prompt_fn=lambda _: "s", repo_root=tmp_path
+    )
+    assert (profile, source) == ("cpu", "cli->.env")
+    assert start_services.parse_env_file(env_file)["STACK_PROFILE"] == "cpu"

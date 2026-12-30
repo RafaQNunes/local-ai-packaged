@@ -266,6 +266,7 @@ services:
       - caddy-data:/data:rw
       - caddy-config:/config:rw
     environment:
+      - STACK_PROFILE=${STACK_PROFILE:-}
       - DASHBOARD_HOSTNAME=${DASHBOARD_HOSTNAME:-:${DASHBOARD_PORT:-8090}}
       - N8N_HOSTNAME=${N8N_HOSTNAME:-:8001}
       - WEBUI_HOSTNAME=${WEBUI_HOSTNAME:-:8002}

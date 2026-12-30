@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MyHub · localai Dashboard</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='7' height='7' rx='1.5'/%3E%3Crect x='14' y='3' width='7' height='7' rx='1.5'/%3E%3Crect x='3' y='14' width='7' height='7' rx='1.5'/%3E%3Crect x='14' y='14' width='7' height='7' rx='1.5'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -29,12 +30,21 @@
             <button type="button" id="mode-local" class="mode-btn" data-mode="local">Local</button>
             <button type="button" id="mode-online" class="mode-btn" data-mode="online">Online</button>
           </div>
+          <button type="button" id="theme-toggle-btn" class="ctrl-btn header-btn" aria-label="Toggle color theme">
+            ☀ Light
+          </button>
+          <select id="refresh-interval" class="interval-select" aria-label="Auto-refresh interval" hidden>
+            <option value="15">Auto: 15s</option>
+            <option value="30" selected>Auto: 30s</option>
+            <option value="60">Auto: 60s</option>
+            <option value="0">Auto: Off</option>
+          </select>
           <button type="button" id="check-status-btn" class="action-btn">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
               <polyline points="21 3 21 9 15 9"></polyline>
             </svg>
-            <span>Check Status</span>
+            <span>Refresh</span>
           </button>
         </div>
       </header>
@@ -42,10 +52,44 @@
       <section class="status-bar" aria-live="polite">
         <div class="status-pills">
           <span id="env-badge" class="badge badge-neutral">Detecting mode…</span>
+          <span id="profile-badge" class="badge badge-subtle" hidden>Profile: —</span>
+          <span id="detected-badge" class="badge badge-subtle" hidden>Detected: —</span>
+          <span id="control-sync-badge" class="badge badge-subtle" hidden>Sync: —</span>
           <span id="config-source-badge" class="badge badge-subtle">Config: default</span>
-          <span id="reachability-summary" class="summary-text">Click “Check Status” to probe running services.</span>
+          <span id="reachability-summary" class="summary-text">Click “Refresh” to probe running services.</span>
         </div>
-        <div class="filter-wrap">
+        <span id="refresh-clock" class="clock-text" hidden>—</span>
+      </section>
+
+      <section id="metrics-summary" class="metrics-summary" aria-label="Stack usage summary" hidden>
+        <div class="metric-card">
+          <span class="metric-label">Active Containers</span>
+          <strong class="metric-value" id="metric-running">—</strong>
+          <span class="metric-sub" id="metric-running-sub">—</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Stack RAM</span>
+          <strong class="metric-value" id="metric-ram">—</strong>
+          <div class="usage-bar"><i id="metric-ram-bar" style="width: 0%"></i></div>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Total CPU</span>
+          <strong class="metric-value" id="metric-cpu">—</strong>
+          <span class="metric-sub">Sum of running containers</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Ollama VRAM</span>
+          <strong class="metric-value" id="metric-vram">—</strong>
+          <span class="metric-sub" id="metric-vram-sub">via /api/ps</span>
+        </div>
+      </section>
+
+      <section class="toolbar" aria-label="Service controls and filter">
+        <div class="toolbar-info">
+          <span class="toolbar-title">Services</span>
+          <span id="toolbar-hint" class="summary-text">Private controls load automatically when available.</span>
+        </div>
+        <div class="toolbar-actions">
           <input
             type="search"
             id="service-filter"
@@ -54,27 +98,13 @@
             aria-label="Filter services"
             autocomplete="off"
           />
-        </div>
-      </section>
-
-      <section id="optional-controls" class="optional-panel" aria-label="Optional services control" hidden>
-        <div class="optional-header">
-          <div class="optional-title-wrap">
-            <h2>Optional Services</h2>
-            <span id="control-sync-badge" class="badge badge-subtle">Checking…</span>
-            <span id="control-meta" class="summary-text"></span>
-          </div>
-          <div class="optional-batch-actions">
+          <div id="batch-controls" class="batch-controls" hidden>
             <button type="button" id="control-apply-saved-btn" class="ctrl-btn ctrl-btn-warn" hidden>Apply Saved</button>
             <button type="button" id="control-start-all-btn" class="ctrl-btn">Start All</button>
             <button type="button" id="control-stop-all-btn" class="ctrl-btn">Stop All</button>
             <button type="button" id="control-sync-btn" class="ctrl-btn">Sync</button>
           </div>
         </div>
-        <div id="optional-groups-grid" class="optional-grid"></div>
-        <p class="optional-note">
-          Private-mode control via <code>manage_services.py</code> + <code>docker-socket-proxy</code>. Shared <code>redis</code> stays running for SearXNG.
-        </p>
       </section>
 
       <main id="services-container" class="services-container"></main>
