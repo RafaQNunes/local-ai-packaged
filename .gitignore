@@ -8,31 +8,12 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Personal configuration and usage files
+# Unified host data, shared workspaces, runtime configs, and control state
+data/
+
+# Legacy/local archives, Docker virtual disks, and upstream Supabase checkout
 volumes/
-shared/
-neo4j/
-shared-backup/
-dashboard/state/*.json
 archive/
-## Docker data and virtual disk files
 docker-data/
 *.vhdx
-
-# SearXNG configuration files
-searxng/settings.yml
-searxng/uwsgi*
-
-# Bifrost files
-bifrost/config.json
-bifrost/datasheet.json
-bifrost/model-parameters.json
-
-# Generated Dashboard config
-dashboard/config.json
-
-# Supabase repository files
 supabase/
-
-# Others
-n8n/backup/*.json

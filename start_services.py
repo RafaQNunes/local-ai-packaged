@@ -3,9 +3,10 @@
 Bootstrap and lifecycle helper for the unified MyHub (``localai``) stack.
 
 Validates root ``.env`` settings, ensures the sparse-checked-out Supabase
-directory exists, writes a scoped ``supabase/docker/.env``, initializes
-``searxng/settings.yml``, starts all services in a single dependency-ordered
-Docker Compose pass, and refreshes the optional-services dashboard snapshot.
+directory exists, writes a scoped ``supabase/docker/.env``, ensures the unified
+``data/`` layout, generates runtime configs under ``data/runtime/``, starts all
+services in a single dependency-ordered Docker Compose pass, and refreshes the
+optional-services dashboard snapshot.
 """
 
 from __future__ import annotations
@@ -77,10 +78,21 @@ EXAMPLE_SECRET_DEFAULTS: dict[str, frozenset[str]] = {
 }
 
 SUPABASE_JWT_TTL_SECONDS: int = 315_360_000  # 10 years
-INITIALIZED_DATA_DIRS: tuple[Path, ...] = (
-    Path("supabase") / "docker" / "volumes" / "db" / "data",
-    Path("neo4j") / "data",
+DEFAULT_DATA_DIR_NAME: str = "data"
+DATA_SUBDIRS: tuple[str, ...] = (
+    "shared/inbox",
+    "shared/media",
+    "shared/projects",
+    "shared/vault",
+    "services/n8n/backup",
+    "state",
+    "runtime/bifrost",
+    "runtime/searxng",
+    "runtime/dashboard",
 )
+BIFROST_BASE_CONFIG_PATH: Path = Path("config") / "bifrost" / "config.base.json"
+SEARXNG_BASE_CONFIG_PATH: Path = Path("config") / "searxng" / "settings-base.yml"
+INITIALIZED_DATA_DIRS: tuple[Path, ...] = (Path("supabase") / "docker" / "volumes" / "db" / "data",)
 
 PUBLIC_HOSTNAME_KEYS: tuple[str, ...] = (
     "DASHBOARD_HOSTNAME",
@@ -111,6 +123,7 @@ EXISTING_DATA_VOLUME_HINTS: tuple[str, ...] = (
     "localai_bifrost_data",
     "localai_langflow",
     "localai_open-webui",
+    "localai_neo4j_data",
 )
 
 COMPOSE_VAR_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+)")
@@ -526,6 +539,45 @@ def validate_langfuse_key_pair(
     return None
 
 
+def _reject_symlinks_in_path(
+    raw_path: Path, *, base: Path | None = None, raw_base: Path | None = None
+) -> None:
+    """
+    Raise ``ValueError`` if ``raw_path`` traverses any symlink or junction.
+
+    Args:
+        raw_path: Candidate path to inspect before resolving.
+        base: Resolved base directory when checking relative segments.
+        raw_base: Unresolved base directory alias (optional).
+
+    Raises:
+        ValueError: If any component of ``raw_path`` is a symlink or junction.
+    """
+    rel_parts: tuple[str, ...] | None = None
+    if base is not None:
+        bases = (base, raw_base.absolute()) if raw_base is not None else (base,)
+        for candidate_base in bases:
+            try:
+                rel_parts = raw_path.relative_to(candidate_base).parts
+                break
+            except ValueError:
+                continue
+
+    if rel_parts is not None and base is not None:
+        current = base
+        for segment in rel_parts:
+            current = current / segment
+            if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+                raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
+        return
+
+    for part in (raw_path, *raw_path.parents):
+        if part == part.parent:
+            break
+        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
+            raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
+
+
 def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
     """
     Resolve a repository-local file path and reject symlinks, junctions, or escapes.
@@ -545,26 +597,7 @@ def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
     candidate = Path(path)
     raw_path = candidate if candidate.is_absolute() else root / candidate
 
-    rel_parts: tuple[str, ...] | None = None
-    for base in (root, raw_root.absolute()):
-        try:
-            rel_parts = raw_path.relative_to(base).parts
-            break
-        except ValueError:
-            continue
-
-    if rel_parts is not None:
-        current = root
-        for segment in rel_parts:
-            current = current / segment
-            if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
-                raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
-    else:
-        for part in (raw_path, *raw_path.parents):
-            if part == part.parent:
-                break
-            if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
-                raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
+    _reject_symlinks_in_path(raw_path, base=root, raw_base=raw_root)
 
     resolved = raw_path.resolve()
     try:
@@ -574,26 +607,190 @@ def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
     return resolved
 
 
-def ensure_bifrost_config(
-    config_path: Path | str = "bifrost/config.json",
-    base_path: Path | str = "bifrost/config.base.json",
+def _resolve_allowed_file(
+    path: Path | str,
     *,
     repo_root: Path | None = None,
+    data_dir: Path | None = None,
+) -> Path:
+    """
+    Resolve a file inside ``repo_root`` or an explicitly configured ``data_dir``.
+
+    When ``data_dir`` is ``None``, enforces strict ``repo_root`` containment via
+    ``_resolve_repo_file``. Symlinks and junctions are rejected in both modes.
+
+    Args:
+        path: Target file path (absolute or relative to ``repo_root``).
+        repo_root: Allowed repository root directory.
+        data_dir: Optional external data root directory resolved from ``DATA_DIR``.
+
+    Returns:
+        Resolved ``Path`` contained within an allowed root.
+
+    Raises:
+        ValueError: If the path traverses a symlink/junction or escapes allowed roots.
+    """
+    if data_dir is None:
+        return _resolve_repo_file(path, repo_root=repo_root)
+
+    raw_root = REPO_ROOT if repo_root is None else Path(repo_root)
+    root = raw_root.resolve()
+    allowed_data = data_dir.resolve()
+    candidate = Path(path)
+    raw_path = candidate if candidate.is_absolute() else root / candidate
+
+    _reject_symlinks_in_path(raw_path)
+
+    resolved = raw_path.resolve()
+    for allowed_base in (root, allowed_data):
+        try:
+            resolved.relative_to(allowed_base)
+            return resolved
+        except ValueError:
+            continue
+    raise ValueError(f"Refusing to access path outside repository root and DATA_DIR: {resolved}")
+
+
+def _display_path(target: Path, repo_root: Path | None = None) -> str:
+    """
+    Format ``target`` relative to ``repo_root`` when contained, else as an absolute string.
+
+    Args:
+        target: Resolved file or directory path.
+        repo_root: Repository root directory for relative formatting.
+
+    Returns:
+        Display-friendly path string.
+    """
+    root = (REPO_ROOT if repo_root is None else Path(repo_root)).resolve()
+    try:
+        return target.relative_to(root).as_posix()
+    except ValueError:
+        return str(target)
+
+
+def resolve_data_dir(
+    env_path: Path | str = ".env",
+    *,
+    repo_root: Path | None = None,
+) -> Path:
+    """
+    Resolve the unified host data root directory from ``DATA_DIR`` (env > ``.env`` > ``./data``).
+
+    Matches Docker Compose variable precedence. Relative values are resolved
+    strictly inside ``repo_root``; absolute values are allowed for external
+    drives. Tilde paths (``~``) and symlinks/junctions are always rejected.
+
+    Args:
+        env_path: Path to root ``.env``.
+        repo_root: Repository root directory (defaults to ``REPO_ROOT``).
+
+    Returns:
+        Resolved ``Path`` to the unified data root directory.
+
+    Raises:
+        ValueError: If ``DATA_DIR`` uses ``~``, escapes ``repo_root`` when relative,
+            or traverses a symlink or junction.
+    """
+    root = (REPO_ROOT if repo_root is None else Path(repo_root)).resolve()
+    env_candidate = Path(env_path)
+    resolved_env = env_candidate if env_candidate.is_absolute() else root / env_candidate
+    raw_value = os.environ.get("DATA_DIR", "").strip()
+    if not raw_value and resolved_env.exists():
+        raw_value = parse_env_file(resolved_env).get("DATA_DIR", "").strip()
+    if not raw_value:
+        raw_value = DEFAULT_DATA_DIR_NAME
+
+    if raw_value == "~" or raw_value.startswith(("~/", "~\\")):
+        raise ValueError(
+            "DATA_DIR cannot use '~' because Docker Compose does not expand tilde paths; "
+            "use a relative path (e.g., './data') or an explicit absolute path."
+        )
+
+    candidate = Path(raw_value)
+    if candidate.is_absolute():
+        _reject_symlinks_in_path(candidate)
+        return candidate.resolve()
+    return _resolve_repo_file(candidate, repo_root=root)
+
+
+def bifrost_runtime_config_path(data_dir: Path) -> Path:
+    """Return the generated Bifrost runtime config path inside ``data_dir``."""
+    return data_dir / "runtime" / "bifrost" / "config.json"
+
+
+def searxng_runtime_settings_path(data_dir: Path) -> Path:
+    """Return the generated SearXNG runtime settings path inside ``data_dir``."""
+    return data_dir / "runtime" / "searxng" / "settings.yml"
+
+
+def dashboard_runtime_config_path(data_dir: Path) -> Path:
+    """Return the generated dashboard ``config.json`` path inside ``data_dir``."""
+    return data_dir / "runtime" / "dashboard" / "config.json"
+
+
+def ensure_data_directories(
+    data_dir: Path,
+    *,
+    check_only: bool = False,
+    repo_root: Path | None = None,
+) -> list[Path]:
+    """
+    Ensure the unified ``data/`` directory hierarchy exists without overwriting files.
+
+    Args:
+        data_dir: Resolved unified host data root directory.
+        check_only: When ``True``, report missing directories without creating them.
+        repo_root: Repository root used for concise log formatting.
+
+    Returns:
+        List of missing (in ``check_only`` mode) or newly created directory paths.
+    """
+    missing: list[Path] = []
+    for rel_dir in DATA_SUBDIRS:
+        target = data_dir / rel_dir
+        if not target.is_dir():
+            missing.append(target)
+
+    if not missing:
+        return []
+
+    label = _display_path(data_dir, repo_root=repo_root)
+    if check_only:
+        _emit(
+            f"Data directories not created yet under {label} "
+            f"({len(missing)} missing; will be created on start)."
+        )
+        return missing
+
+    for target in missing:
+        target.mkdir(parents=True, exist_ok=True)
+    _emit(f"Ensured {len(missing)} data directory(ies) under {label}.")
+    return missing
+
+
+def ensure_bifrost_config(
+    config_path: Path | str = "data/runtime/bifrost/config.json",
+    base_path: Path | str = BIFROST_BASE_CONFIG_PATH,
+    *,
+    repo_root: Path | None = None,
+    data_dir: Path | None = None,
     check_only: bool = False,
 ) -> bool:
     """
-    Ensure runtime ``bifrost/config.json`` exists by copying ``bifrost/config.base.json``.
+    Ensure runtime Bifrost ``config.json`` exists by copying ``config/bifrost/config.base.json``.
 
     Args:
-        config_path: Destination runtime Bifrost config path (gitignored).
+        config_path: Destination runtime Bifrost config path (gitignored under ``data/``).
         base_path: Tracked base template path.
         repo_root: Allowed repository root directory.
+        data_dir: Optional resolved ``DATA_DIR`` root allowed for runtime output.
         check_only: When ``True``, report status without creating the file.
 
     Returns:
         ``True`` if ``config_path`` exists (or was created), else ``False``.
     """
-    target = _resolve_repo_file(config_path, repo_root=repo_root)
+    target = _resolve_allowed_file(config_path, repo_root=repo_root, data_dir=data_dir)
     template = _resolve_repo_file(base_path, repo_root=repo_root)
     if target.exists():
         return True
@@ -607,7 +804,7 @@ def ensure_bifrost_config(
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(template, target)
-    _emit(f"Created {target.name} from {template.name}.")
+    _emit(f"Created {_display_path(target, repo_root=repo_root)} from {template.name}.")
     return True
 
 
@@ -651,11 +848,12 @@ def generate_dashboard_config(
     *,
     environment: str = "private",
     env_path: Path | str = ".env",
-    output_path: Path | str = "dashboard/config.json",
+    output_path: Path | str = "data/runtime/dashboard/config.json",
     repo_root: Path | None = None,
+    data_dir: Path | None = None,
 ) -> Path:
     """
-    Write ``dashboard/config.json`` using proper JSON serialization.
+    Write runtime dashboard ``config.json`` using proper JSON serialization.
 
     In ``public`` mode, omits ``stack_profile``, commented-out Caddy services,
     and unset/port-only fallback values so internal topology is not leaked.
@@ -665,12 +863,13 @@ def generate_dashboard_config(
         env_path: Path to root ``.env``.
         output_path: Destination JSON file served at ``/config.json``.
         repo_root: Allowed repository root directory.
+        data_dir: Optional resolved ``DATA_DIR`` root allowed for runtime output.
 
     Returns:
         Resolved path to the generated ``config.json`` file.
     """
     env_file = _resolve_repo_file(env_path, repo_root=repo_root)
-    target = _resolve_repo_file(output_path, repo_root=repo_root)
+    target = _resolve_allowed_file(output_path, repo_root=repo_root, data_dir=data_dir)
     env = parse_env_file(env_file) if env_file.exists() else {}
 
     payload: dict[str, str] = {}
@@ -695,29 +894,29 @@ def generate_dashboard_config(
         if temp_path.exists():
             with contextlib.suppress(OSError):
                 temp_path.unlink()
-    _emit(
-        f"Generated {target.relative_to((REPO_ROOT if repo_root is None else Path(repo_root)).resolve())} ({environment} mode)."
-    )
+    _emit(f"Generated {_display_path(target, repo_root=repo_root)} ({environment} mode).")
     return target
 
 
 def get_bifrost_otel_enabled(
-    config_path: Path | str = "bifrost/config.json",
+    config_path: Path | str = "data/runtime/bifrost/config.json",
     *,
     repo_root: Path | None = None,
+    data_dir: Path | None = None,
 ) -> bool | None:
     """
-    Read the current ``enabled`` flag of the ``otel`` plugin in ``bifrost/config.json``.
+    Read the current ``enabled`` flag of the ``otel`` plugin in Bifrost's runtime ``config.json``.
 
     Args:
-        config_path: Path to Bifrost's ``config.json``.
+        config_path: Path to Bifrost's runtime ``config.json``.
         repo_root: Allowed repository root directory.
+        data_dir: Optional resolved ``DATA_DIR`` root allowed for runtime input.
 
     Returns:
         Boolean enabled state when present, or ``None`` if unavailable or missing.
     """
     try:
-        resolved = _resolve_repo_file(config_path, repo_root=repo_root)
+        resolved = _resolve_allowed_file(config_path, repo_root=repo_root, data_dir=data_dir)
         if not resolved.exists():
             return None
         data = json.loads(resolved.read_text(encoding="utf-8"))
@@ -734,23 +933,25 @@ def get_bifrost_otel_enabled(
 
 
 def get_bifrost_otel_collector_url(
-    config_path: Path | str = "bifrost/config.json",
+    config_path: Path | str = "data/runtime/bifrost/config.json",
     *,
     repo_root: Path | None = None,
+    data_dir: Path | None = None,
 ) -> str | None:
     """
-    Read the ``collector_url`` of the ``otel`` plugin in ``bifrost/config.json``.
+    Read the ``collector_url`` of the ``otel`` plugin in Bifrost's runtime ``config.json``.
 
     Args:
-        config_path: Path to Bifrost's ``config.json``.
+        config_path: Path to Bifrost's runtime ``config.json``.
         repo_root: Allowed repository root directory.
+        data_dir: Optional resolved ``DATA_DIR`` root allowed for runtime input.
 
     Returns:
         Configured collector URL string when present, or ``None`` if unavailable.
 
     """
     try:
-        resolved = _resolve_repo_file(config_path, repo_root=repo_root)
+        resolved = _resolve_allowed_file(config_path, repo_root=repo_root, data_dir=data_dir)
         if not resolved.exists():
             return None
         data = json.loads(resolved.read_text(encoding="utf-8"))
@@ -779,7 +980,7 @@ def _normalize_langfuse_otel_collector_url(url: str) -> str:
     ``/api/public/otel/v1/traces``.
 
     Args:
-        url: Existing ``collector_url`` string from ``bifrost/config.json``.
+        url: Existing ``collector_url`` string from Bifrost's runtime ``config.json``.
 
     Returns:
         Normalized collector URL with ``/v1/traces`` appended when targeting ``/api/public/otel``.
@@ -792,30 +993,32 @@ def _normalize_langfuse_otel_collector_url(url: str) -> str:
 
 
 def set_bifrost_otel_enabled(
-    config_path: Path | str = "bifrost/config.json",
+    config_path: Path | str = "data/runtime/bifrost/config.json",
     *,
     enabled: bool,
     dry_run: bool = False,
     repo_root: Path | None = None,
+    data_dir: Path | None = None,
 ) -> bool:
     """
-    Sync the ``otel`` plugin ``enabled`` flag and Langfuse trace endpoint in ``bifrost/config.json``.
+    Sync the ``otel`` plugin ``enabled`` flag and Langfuse trace endpoint in Bifrost's ``config.json``.
 
     Args:
-        config_path: Path to Bifrost's ``config.json``.
+        config_path: Path to Bifrost's runtime ``config.json``.
         enabled: Desired boolean value for ``otel.enabled``.
         dry_run: When ``True``, log planned changes without writing to disk.
         repo_root: Allowed repository root directory.
+        data_dir: Optional resolved ``DATA_DIR`` root allowed for runtime output.
 
     Returns:
-        ``True`` if ``bifrost/config.json`` changed (or would change in ``dry_run`` mode), else ``False``.
+        ``True`` if ``config.json`` changed (or would change in ``dry_run`` mode), else ``False``.
 
     Raises:
         FileNotFoundError: If ``config_path`` does not exist.
-        ValueError: If ``config_path`` escapes the repo or lacks an ``otel`` plugin entry.
+        ValueError: If ``config_path`` escapes allowed roots or lacks an ``otel`` plugin entry.
 
     """
-    resolved = _resolve_repo_file(config_path, repo_root=repo_root)
+    resolved = _resolve_allowed_file(config_path, repo_root=repo_root, data_dir=data_dir)
     if not resolved.exists():
         raise FileNotFoundError(f"Bifrost config not found at {resolved}.")
 
@@ -915,36 +1118,38 @@ def apply_bifrost_langfuse_config(
     *,
     environment: str = "private",
     env_path: Path | str = ".env",
-    config_path: Path | str = "bifrost/config.json",
-    base_config_path: Path | str = "bifrost/config.base.json",
+    config_path: Path | str = "data/runtime/bifrost/config.json",
+    base_config_path: Path | str = BIFROST_BASE_CONFIG_PATH,
     recreate_container: bool = True,
     strict: bool = True,
     dry_run: bool = False,
     repo_root: Path | None = None,
+    data_dir: Path | None = None,
 ) -> int:
     """
-    Generate ``bifrost/config.json`` if needed and sync OTel state with Langfuse v4 keys.
+    Generate runtime Bifrost ``config.json`` if needed and sync OTel state with Langfuse v4 keys.
 
     When ``recreate_container`` is ``True`` and Docker/``bifrost`` are available,
     recreates only the ``bifrost`` container so updated environment variables and
-    ``bifrost/config.json`` take effect without touching other services.
+    ``config.json`` take effect without touching other services.
 
     Args:
         environment: Target deployment environment (``private`` or ``public``).
         env_path: Path to root ``.env``.
-        config_path: Path to runtime ``bifrost/config.json``.
-        base_config_path: Path to tracked ``bifrost/config.base.json``.
+        config_path: Path to runtime Bifrost ``config.json``.
+        base_config_path: Path to tracked ``config/bifrost/config.base.json``.
         recreate_container: Recreate ``bifrost`` if running after syncing config.
         strict: When ``False``, warn on invalid key pairs and keep OTel disabled instead of aborting.
         dry_run: Preview actions without modifying files or containers.
         repo_root: Allowed repository root directory.
+        data_dir: Optional resolved ``DATA_DIR`` root allowed for runtime output.
 
     Returns:
         Exit code (``0`` on success, ``1`` on validation/config error).
     """
     try:
         env_file = _resolve_repo_file(env_path, repo_root=repo_root)
-        config_file = _resolve_repo_file(config_path, repo_root=repo_root)
+        config_file = _resolve_allowed_file(config_path, repo_root=repo_root, data_dir=data_dir)
     except ValueError as exc:
         _emit_error(f"Error: {exc}")
         return 1
@@ -972,6 +1177,7 @@ def apply_bifrost_langfuse_config(
     else:
         desired_enabled = bool(public_key and secret_key)
 
+    config_label = _display_path(config_file, repo_root=repo_root)
     if not config_file.exists():
         try:
             base_file = _resolve_repo_file(base_config_path, repo_root=repo_root)
@@ -980,9 +1186,14 @@ def apply_bifrost_langfuse_config(
             return 1
         if base_file.exists():
             if dry_run:
-                _emit(f"[dry-run] Would create {config_file.name} from {base_file.name}.")
+                _emit(f"[dry-run] Would create {config_label} from {base_file.name}.")
                 return 0
-            ensure_bifrost_config(config_file, base_file, repo_root=repo_root)
+            ensure_bifrost_config(
+                config_file,
+                base_file,
+                repo_root=repo_root,
+                data_dir=data_dir,
+            )
         elif not recreate_container:
             return 0
 
@@ -992,6 +1203,7 @@ def apply_bifrost_langfuse_config(
             enabled=desired_enabled,
             dry_run=dry_run,
             repo_root=repo_root,
+            data_dir=data_dir,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         _emit_error(f"Error: Failed to update Bifrost OTel config: {exc}")
@@ -999,9 +1211,9 @@ def apply_bifrost_langfuse_config(
 
     state_label = "enabled" if desired_enabled else "disabled"
     if changed and not dry_run:
-        _emit(f"Updated bifrost/config.json: otel.enabled={str(desired_enabled).lower()}.")
+        _emit(f"Updated {config_label}: otel.enabled={str(desired_enabled).lower()}.")
     elif not changed:
-        _emit(f"Bifrost OTel is already {state_label} in bifrost/config.json.")
+        _emit(f"Bifrost OTel is already {state_label} in {config_label}.")
 
     if not recreate_container:
         return 0
@@ -1019,15 +1231,13 @@ def apply_bifrost_langfuse_config(
         return 0
 
     if not _is_docker_daemon_running():
-        _emit(
-            "Docker daemon is not running; bifrost/config.json is ready for the next stack start."
-        )
+        _emit(f"Docker daemon is not running; {config_label} is ready for the next stack start.")
         return 0
 
     if not _container_exists("bifrost"):
         _emit(
             "Container 'bifrost' has not been created yet; "
-            "bifrost/config.json is ready for the next stack start."
+            f"{config_label} is ready for the next stack start."
         )
         return 0
 
@@ -1625,22 +1835,38 @@ def start_local_ai(profile: str | None = None, environment: str | None = None) -
     run_command(cmd, cwd=REPO_ROOT)
 
 
-def generate_searxng_secret_key(check_only: bool = False) -> None:
+def generate_searxng_secret_key(
+    check_only: bool = False,
+    *,
+    data_dir: Path | None = None,
+    repo_root: Path | None = None,
+) -> None:
     """
-    Ensure ``searxng/settings.yml`` exists and replaces the placeholder secret key.
+    Ensure runtime SearXNG ``settings.yml`` exists and replaces the placeholder secret key.
 
     Args:
         check_only: When ``True``, inspect state without creating or modifying files.
+        data_dir: Optional resolved ``DATA_DIR`` root for runtime settings output.
+        repo_root: Allowed repository root directory (defaults to ``REPO_ROOT``).
     """
     _emit("Checking SearXNG settings...")
 
-    settings_path = REPO_ROOT / "searxng" / "settings.yml"
-    settings_base_path = REPO_ROOT / "searxng" / "settings-base.yml"
+    root = (REPO_ROOT if repo_root is None else Path(repo_root)).resolve()
+    resolved_data_dir = (
+        resolve_data_dir(root / ".env", repo_root=root) if data_dir is None else data_dir
+    )
+    settings_path = _resolve_allowed_file(
+        searxng_runtime_settings_path(resolved_data_dir),
+        repo_root=root,
+        data_dir=resolved_data_dir,
+    )
+    settings_base_path = _resolve_repo_file(SEARXNG_BASE_CONFIG_PATH, repo_root=root)
 
     if not settings_base_path.exists():
         _emit(f"Warning: SearXNG base settings file not found at {settings_base_path}")
         return
 
+    settings_label = _display_path(settings_path, repo_root=root)
     if not settings_path.exists():
         if check_only:
             _emit(
@@ -1649,13 +1875,14 @@ def generate_searxng_secret_key(check_only: bool = False) -> None:
             return
         _emit(f"SearXNG settings.yml not found. Creating from {settings_base_path}...")
         try:
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(settings_base_path, settings_path)
-            _emit(f"Created {settings_path} from {settings_base_path}")
+            _emit(f"Created {settings_label} from {SEARXNG_BASE_CONFIG_PATH.as_posix()}")
         except OSError as exc:
             _emit(f"Error creating settings.yml: {exc}")
             return
     else:
-        _emit(f"SearXNG settings.yml already exists at {settings_path}")
+        _emit(f"SearXNG settings.yml already exists at {settings_label}")
 
     try:
         content = settings_path.read_text(encoding="utf-8")
@@ -1674,8 +1901,8 @@ def generate_searxng_secret_key(check_only: bool = False) -> None:
             _emit("SearXNG secret key is already configured.")
         if re.search(r"^\s*redis:\s*$", content, re.MULTILINE):
             _emit(
-                "Warning: searxng/settings.yml still uses deprecated 'redis:' key; "
-                "update it to 'valkey:' (matching searxng/settings-base.yml)."
+                f"Warning: {settings_label} still uses deprecated 'redis:' key; "
+                f"update it to 'valkey:' (matching {SEARXNG_BASE_CONFIG_PATH.as_posix()})."
             )
     except OSError as exc:
         _emit(f"Error checking/generating SearXNG secret key: {exc}")
@@ -1694,17 +1921,22 @@ def run_preflight_checks(environment: str = "private") -> None:
     env_file = REPO_ROOT / ".env"
     validate_env_file(environment=environment, env_path=env_file)
     ensure_stack_control_token(env_file, repo_root=REPO_ROOT, read_only=True)
+    data_dir = resolve_data_dir(env_file, repo_root=REPO_ROOT)
+    ensure_data_directories(data_dir, check_only=True, repo_root=REPO_ROOT)
     check_supabase_env_sync(
         env_path=env_file,
         supabase_example_path=REPO_ROOT / "supabase" / "docker" / ".env.example",
     )
+    bifrost_cfg = bifrost_runtime_config_path(data_dir)
+    bifrost_label = _display_path(bifrost_cfg, repo_root=REPO_ROOT)
     ensure_bifrost_config(
-        REPO_ROOT / "bifrost" / "config.json",
-        REPO_ROOT / "bifrost" / "config.base.json",
+        bifrost_cfg,
+        REPO_ROOT / BIFROST_BASE_CONFIG_PATH,
         repo_root=REPO_ROOT,
+        data_dir=data_dir,
         check_only=True,
     )
-    generate_searxng_secret_key(check_only=True)
+    generate_searxng_secret_key(check_only=True, data_dir=data_dir, repo_root=REPO_ROOT)
 
     env = parse_env_file(env_file)
     bifrost_pub = env.get("BIFROST_LANGFUSE_PUBLIC_KEY", "").strip()
@@ -1713,27 +1945,31 @@ def run_preflight_checks(environment: str = "private") -> None:
         validate_langfuse_key_pair(bifrost_pub, bifrost_sec) is None
     )
     otel_enabled = get_bifrost_otel_enabled(
-        REPO_ROOT / "bifrost" / "config.json", repo_root=REPO_ROOT
+        bifrost_cfg,
+        repo_root=REPO_ROOT,
+        data_dir=data_dir,
     )
     if otel_enabled is True and not bifrost_keys_valid:
         _emit(
-            "Warning: bifrost/config.json has otel.enabled=true, but valid "
+            f"Warning: {bifrost_label} has otel.enabled=true, but valid "
             "BIFROST_LANGFUSE_PUBLIC_KEY and BIFROST_LANGFUSE_SECRET_KEY are not set in .env. "
             "Run 'python start_services.py --apply-langfuse' after updating .env."
         )
     elif otel_enabled is False and bifrost_keys_valid:
         _emit(
             "Warning: Valid BIFROST_LANGFUSE_PUBLIC_KEY and BIFROST_LANGFUSE_SECRET_KEY are set "
-            "in .env, but bifrost/config.json has otel.enabled=false. "
+            f"in .env, but {bifrost_label} has otel.enabled=false. "
             "Run 'python start_services.py --apply-langfuse' to enable Bifrost OTel."
         )
 
     collector_url = get_bifrost_otel_collector_url(
-        REPO_ROOT / "bifrost" / "config.json", repo_root=REPO_ROOT
+        bifrost_cfg,
+        repo_root=REPO_ROOT,
+        data_dir=data_dir,
     )
     if collector_url and _normalize_langfuse_otel_collector_url(collector_url) != collector_url:
         _emit(
-            "Warning: bifrost/config.json has otel.config.collector_url missing '/v1/traces' "
+            f"Warning: {bifrost_label} has otel.config.collector_url missing '/v1/traces' "
             f"({collector_url}). Run 'python start_services.py --apply-langfuse' to fix it."
         )
 
@@ -1802,7 +2038,7 @@ def run_preflight_checks(environment: str = "private") -> None:
 
 def refresh_optional_services_state() -> None:
     """
-    Refresh ``dashboard/state/services-state.json`` without blocking bootstrap on failure.
+    Refresh ``data/state/services-state.json`` without blocking bootstrap on failure.
     """
     script_path = Path(__file__).resolve().parent / "manage_services.py"
     if not script_path.exists():
@@ -1871,7 +2107,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--apply-langfuse",
         action="store_true",
-        help="Validate raw Bifrost Langfuse v4 keys in .env, sync otel.enabled in bifrost/config.json, and recreate only bifrost if running",
+        help="Validate raw Bifrost Langfuse v4 keys in .env, sync otel.enabled in runtime Bifrost config.json, and recreate only bifrost if running",
     )
     parser.add_argument(
         "--dry-run",
@@ -1903,6 +2139,8 @@ def main(argv: list[str] | None = None) -> int:
             template_path=REPO_ROOT / ".env.example",
             output_path=REPO_ROOT / ".env",
         )
+        data_dir = resolve_data_dir(REPO_ROOT / ".env", repo_root=REPO_ROOT)
+        ensure_data_directories(data_dir, check_only=False, repo_root=REPO_ROOT)
         if not args.check:
             next_profile = args.profile or "<cpu|gpu-nvidia|gpu-amd|none>"
             _emit(
@@ -1912,15 +2150,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     if args.apply_langfuse:
+        env_file = REPO_ROOT / ".env"
+        data_dir = resolve_data_dir(env_file, repo_root=REPO_ROOT)
+        ensure_data_directories(data_dir, check_only=False, repo_root=REPO_ROOT)
         return apply_bifrost_langfuse_config(
             environment=args.environment,
-            env_path=REPO_ROOT / ".env",
-            config_path=REPO_ROOT / "bifrost" / "config.json",
-            base_config_path=REPO_ROOT / "bifrost" / "config.base.json",
+            env_path=env_file,
+            config_path=bifrost_runtime_config_path(data_dir),
+            base_config_path=REPO_ROOT / BIFROST_BASE_CONFIG_PATH,
             recreate_container=True,
             strict=True,
             dry_run=args.dry_run,
             repo_root=REPO_ROOT,
+            data_dir=data_dir,
         )
 
     env_file = REPO_ROOT / ".env"
@@ -1937,6 +2179,8 @@ def main(argv: list[str] | None = None) -> int:
 
     validate_env_file(environment=args.environment, env_path=env_file)
     ensure_stack_control_token(env_file, repo_root=REPO_ROOT, read_only=False)
+    data_dir = resolve_data_dir(env_file, repo_root=REPO_ROOT)
+    ensure_data_directories(data_dir, check_only=False, repo_root=REPO_ROOT)
     profile, profile_source = resolve_and_sync_stack_profile(
         args.profile,
         env_path=env_file,
@@ -1946,11 +2190,12 @@ def main(argv: list[str] | None = None) -> int:
     sync_status = apply_bifrost_langfuse_config(
         environment=args.environment,
         env_path=env_file,
-        config_path=REPO_ROOT / "bifrost" / "config.json",
-        base_config_path=REPO_ROOT / "bifrost" / "config.base.json",
+        config_path=bifrost_runtime_config_path(data_dir),
+        base_config_path=REPO_ROOT / BIFROST_BASE_CONFIG_PATH,
         recreate_container=False,
         strict=False,
         repo_root=REPO_ROOT,
+        data_dir=data_dir,
     )
     if sync_status != 0:
         return sync_status
@@ -1964,11 +2209,12 @@ def main(argv: list[str] | None = None) -> int:
     generate_dashboard_config(
         environment=args.environment,
         env_path=env_file,
-        output_path=REPO_ROOT / "dashboard" / "config.json",
+        output_path=dashboard_runtime_config_path(data_dir),
         repo_root=REPO_ROOT,
+        data_dir=data_dir,
     )
 
-    generate_searxng_secret_key()
+    generate_searxng_secret_key(data_dir=data_dir, repo_root=REPO_ROOT)
 
     if args.upgrade:
         pull_images(profile, args.environment)

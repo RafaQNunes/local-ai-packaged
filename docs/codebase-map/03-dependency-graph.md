@@ -1,6 +1,6 @@
 # Dependency Graph
 
-Grouped by repository directory. Dashed grey nodes exist locally (gitignored) and are not wired into runtime execution unless noted.
+Grouped by the 3-bucket repository structure (`config/`, `dashboard/`, `data/`). Dashed grey nodes exist locally (gitignored) and are not wired into runtime execution.
 
 ```mermaid
 flowchart LR
@@ -12,35 +12,31 @@ flowchart LR
     DC["docker-compose.yml"]
     DC_PRIV["docker-compose.override.private.yml"]
     DC_PUB["docker-compose.override.public.yml"]
-    CADDY["Caddyfile"]
     ENV[".env (.env.example)"]
   end
 
-  subgraph BIFROST["bifrost/"]
-    BF_BASE["config.base.json (tracked)"]
-    BF_CFG["config.json (generated, gitignored)"]
+  subgraph CONFIG["config/ (100% tracked)"]
+    CADDY["caddy/Caddyfile"]
+    PRIV_CTRL["caddy/addons/private-control.caddy"]
+    CTRL_STUB["caddy/addons/dashboard-api/control.conf"]
+    BF_BASE["bifrost/config.base.json"]
+    SX_BASE["searxng/settings-base.yml"]
+    CH_XML["langfuse/clickhouse/*.xml"]
   end
 
-  subgraph CADDY_ADDON["caddy-addon/"]
-    PRIV_CTRL["private-control.caddy"]
-    CTRL_STUB["dashboard-api/control.conf"]
-  end
-
-  subgraph DASH["dashboard/"]
+  subgraph DASH["dashboard/ (100% tracked static UI)"]
     D_HTML["index.html"]
     D_JS["app.js"]
     D_CSS["styles.css"]
-    D_CFG["config.json (generated, gitignored)"]
-    D_STATE["state/services-state.json (gitignored)"]
   end
 
-  subgraph LANGFUSE["langfuse/clickhouse/"]
-    CH_XML["config.d/*.xml · users.d/low-memory-profile.xml"]
-  end
-
-  subgraph SEARX["searxng/"]
-    SX_BASE["settings-base.yml"]
-    SX_GEN["settings.yml (generated, gitignored)"]
+  subgraph DATA["data/ (100% gitignored · DATA_DIR=./data)"]
+    BF_CFG["runtime/bifrost/config.json"]
+    D_CFG["runtime/dashboard/config.json"]
+    SX_GEN["runtime/searxng/settings.yml"]
+    D_STATE["state/services-state.json"]
+    SHARED["shared/{inbox,media,projects,vault}"]
+    N8N_BKP["services/n8n/backup/"]
   end
 
   subgraph SUPA["supabase/docker/ (gitignored clone)"]
@@ -54,7 +50,7 @@ flowchart LR
   end
 
   subgraph ARCHIVE["archive/ (gitignored)"]
-    ARC_WF["n8n/backup/workflows/*"]
+    ARC_WF["n8n/backup/workflows/* · bifrost/* · neo4j-pre-volume-backup/"]
     ARC_PIPE["n8n_pipe.py"]
   end
 
@@ -66,16 +62,22 @@ flowchart LR
   START -->|"writes escaped JSON"| D_CFG
   START -->|"copies & replaces secret"| SX_BASE
   START --> SX_GEN
+  START -->|"ensures subdirs"| SHARED
+  START -->|"ensures subdirs"| N8N_BKP
   START --> DC_PRIV
   START --> DC_PUB
   START -.->|"subprocess sync (30s timeout)"| MGR
 
   DC -->|"include"| SUPA_DC
   DC --> CADDY
+  DC --> CTRL_STUB
   DC --> BF_CFG
   DC --> CH_XML
   DC --> SX_GEN
+  DC --> D_CFG
   DC --> D_HTML
+  DC --> SHARED
+  DC --> N8N_BKP
 
   DC_PRIV --> MGR
   DC_PRIV --> PRIV_CTRL
@@ -99,8 +101,9 @@ flowchart LR
 
 ## Key couplings (CONFIRMED)
 
-- **`docker-compose.yml` is the hub**: includes `supabase/docker/docker-compose.yml`, mounts `Caddyfile`, runtime `bifrost/config.json`, `langfuse/clickhouse/*.xml`, `searxng/`, and `dashboard/`.
-- **Clean runtime generation**: `start_services.py` generates `bifrost/config.json` (from `bifrost/config.base.json`), `dashboard/config.json` (JSON-escaped, redacted in public mode), `searxng/settings.yml` (from `searxng/settings-base.yml`), and scoped LF `supabase/docker/.env` without mutating tracked files.
-- **State bridge**: `manage_services.py` writes `dashboard/state/services-state.json` atomically with cross-process file lock + `fsync`; `start_services.py` invokes `manage_services.py sync --updated-by start_services` after boot.
+- **`docker-compose.yml` is the hub**: includes `supabase/docker/docker-compose.yml`, mounts tracked configs from `config/` (`caddy/`, `langfuse/clickhouse/`), pure static UI from `dashboard/`, and runtime/host data from `${DATA_DIR:-./data}/`.
+- **Clean runtime generation**: `start_services.py` reads tracked templates in `config/` and writes generated runtime files strictly under `data/runtime/` (`bifrost/config.json`, `dashboard/config.json`, `searxng/settings.yml`) plus scoped LF `supabase/docker/.env`.
+- **State bridge**: `manage_services.py` resolves its host-CLI default state path from `DATA_DIR` (`data/state/services-state.json`) and writes atomically with cross-process file lock + `fsync`; `start_services.py` invokes `manage_services.py sync --updated-by start_services` after boot.
+- **Strict Caddy isolation**: `caddy` mounts `./dashboard:/srv/dashboard:ro` and `${DATA_DIR:-./data}/runtime/dashboard:/srv/runtime/dashboard:ro`, never touching `data/state/`.
 - **No circular dependencies**: All Python modules (`start_services.py`, `manage_services.py`) are stdlib-only and independent; `start_services.py` only shells out to `manage_services.py`.
-- **Unwired local files**: `archive/` (`n8n_pipe.py`, legacy workflows) is gitignored and never loaded automatically.
+- **Unwired local files**: `archive/` (`n8n_pipe.py`, legacy workflows, unmounted Bifrost JSON exports, pre-volume Neo4j backup) is gitignored and never loaded automatically.

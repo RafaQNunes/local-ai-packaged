@@ -18,7 +18,7 @@
     handle /config.json {
         header Content-Type "application/json; charset=utf-8"
         header Cache-Control "no-store"
-        root * /srv/dashboard
+        root * /srv/runtime/dashboard
         file_server
     }
     import /etc/caddy/addons/dashboard-api/*.conf

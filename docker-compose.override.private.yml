@@ -7,7 +7,7 @@ services:
     environment:
       - STACK_CONTROL_TOKEN=${STACK_CONTROL_TOKEN:?Run start_services.py to initialize STACK_CONTROL_TOKEN}
     volumes:
-      - ./caddy-addon/private-control.caddy:/etc/caddy/addons/dashboard-api/control.conf:ro
+      - ./config/caddy/addons/private-control.caddy:/etc/caddy/addons/dashboard-api/control.conf:ro
 
   api-gw:
     ports: !override
@@ -165,7 +165,7 @@ services:
       - DASHBOARD_PORT=${DASHBOARD_PORT:-8090}
     volumes:
       - ./manage_services.py:/app/manage_services.py:ro
-      - ./dashboard/state:/state:rw
+      - ${DATA_DIR:-./data}/state:/state:rw
     depends_on:
       - docker-socket-proxy
     networks:

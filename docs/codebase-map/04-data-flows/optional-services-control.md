@@ -5,10 +5,10 @@ Archetype strategy: **CLI tool + Private HTTP API** (command/route → whitelist
 ```mermaid
 sequenceDiagram
   participant Caller as CLI User / Dashboard UI
-  participant Caddy as Caddy (private-control.caddy)
+  participant Caddy as Caddy (config/caddy/addons/private-control.caddy)
   participant API as stack-control (manage_services.py)
   participant Proxy as docker-socket-proxy (:2375)
-  participant State as dashboard/state/services-state.json
+  participant State as data/state/services-state.json
 
   alt Host CLI mode
     Caller->>API: python manage_services.py {status|start|stop|sync}
@@ -38,14 +38,14 @@ sequenceDiagram
 4. **Staged start** (`_start_group_unlocked`): iterates `start_stages`; starts each container, and if `wait_for_health` is true and more stages remain, calls `_wait_for_stage_healthy()` (polls every `2.0s` up to `90s` until `health == "healthy"` or running with no healthcheck).
 5. **Reverse staged stop** (`_stop_group_unlocked`): iterates `stop_stages` (stops `langfuse-web`/`worker` before Postgres/ClickHouse/MinIO, and `supabase-studio`/`storage` before stage 1) with `stop_timeout_seconds=15`.
 6. **Sync & startup reconcile**: `sync(apply_desired=True)` starts stopped desired-ON and stops running desired-OFF containers (`only_if_needed=True`). On `serve` boot, `reconcile_on_startup()` retries up to `10` times with `3.0s` delay.
-7. **Persistence** (`write_state_atomic`): writes JSON with `schema_version=1`, `desired`, `in_sync`, and per-container state to temp file `.services-state.json.<pid>.<tid>.tmp` and atomically replaces `dashboard/state/services-state.json`. All controller methods serialize via `self._lock`.
+7. **Persistence** (`write_state_atomic`): writes JSON with `schema_version=1`, `desired`, `in_sync`, and per-container state to temp file `.services-state.json.<pid>.<tid>.tmp` and atomically replaces `data/state/services-state.json` (on the host CLI, `DEFAULT_STATE_FILE` is resolved from `DATA_DIR` / `.env` via `_resolve_default_state_file()`; inside `stack-control`, `STATE_FILE=/state/services-state.json` mounts `${DATA_DIR:-./data}/state`). All controller methods serialize via `self._lock` + cross-process file lock.
 8. **HTTP API** (`make_api_handler`): serves `GET /api/control/status`, read-only cached `GET /api/control/metrics` (15s TTL, `?refresh=1` bypass, parallel stats + Ollama `/api/ps` VRAM + `detected_profile`; never writes `services-state.json`), `POST /api/control/sync`, and `POST /api/control/groups/<group|all>/{start|stop}` with `Cache-Control: no-store`.
 
 ## Data touched
 
 | Value | Where stored | Written by |
 | :--- | :--- | :--- |
-| Desired & observed state JSON | `dashboard/state/services-state.json` (in container `/state/services-state.json`) | `write_state_atomic()` |
+| Desired & observed state JSON | `data/state/services-state.json` (in container `/state/services-state.json`) | `write_state_atomic()` |
 | Live container run/health state | Docker Engine daemon | `start_container()` / `stop_container()` |
 | Serialization lock | In-memory `threading.Lock` on `ServiceController` | `ServiceController` |
 

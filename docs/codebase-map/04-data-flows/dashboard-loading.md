@@ -7,7 +7,7 @@ flowchart LR
   LOAD["Browser loads dashboard/index.html + app.js"] --> REF["Render Quick Reference & Internal DNS"]
   LOAD --> CFG{"protocol === file:?"}
   CFG -->|"Yes"| OFFLINE["config={} · mode=local · controlAvailable=false"]
-  CFG -->|"No"| FETCH_CFG["GET /config.json (generated dashboard/config.json, 1500ms)"]
+  CFG -->|"No"| FETCH_CFG["GET /config.json (data/runtime/dashboard/config.json, 1500ms)"]
   FETCH_CFG --> MODE{"Public hostname in config or window.location?"}
   MODE -->|"Online"| RENDER["updateHeaderState() · renderServices()"]
   MODE -->|"Local"| METRICS["GET /api/control/metrics (fallback: read-only /status)"]
@@ -24,7 +24,7 @@ flowchart LR
 ## Path — CONFIRMED
 
 1. `init()` binds listeners, applies saved theme (`localStorage["myhub.theme"]`), and renders static `INTERNAL_DNS_ITEMS`.
-2. `loadConfig()` skips fetch on `file://`; otherwise calls `GET /config.json` (`cache: "no-store"`, `1500ms` timeout), served from generated `dashboard/config.json` (escaped JSON; `stack_profile` and commented/unset services omitted in public mode).
+2. `loadConfig()` skips fetch on `file://`; otherwise calls `GET /config.json` (`cache: "no-store"`, `1500ms` timeout), served by Caddy from `/srv/runtime/dashboard` (`data/runtime/dashboard/config.json`: escaped JSON; `stack_profile` and commented/unset services omitted in public mode).
 3. Mode auto-detection sets `state.mode = "online"` if `hasAnyPublicConfig(state.config)` or `isBrowserOnPublicHost()`; else `"local"`.
 4. In `local` mode, `init()` calls `loadMetrics()` (`GET /api/control/metrics`), falling back to read-only `GET /api/control/status` if metrics fail. Neither endpoint mutates `services-state.json`.
 5. `renderServices()` renders a **unified single card per service** across 3 sections (`AI & Agents`, `Data & Search`, `Observability & Storage`), preserving keyboard focus across refreshes via `data-toggle-group` and adding contextual `aria-label`s to Start/Stop buttons.

@@ -54,7 +54,57 @@ from urllib.parse import parse_qs, quote, urlparse
 
 PROJECT_NAME = "localai"
 SCHEMA_VERSION = 1
-DEFAULT_STATE_FILE = Path(__file__).resolve().parent / "dashboard" / "state" / "services-state.json"
+
+
+def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
+    """
+    Resolve the default host-CLI state snapshot path from ``DATA_DIR`` (env > ``.env`` > ``./data``).
+
+    Matches Docker Compose variable precedence. Inside ``stack-control``,
+    ``STATE_FILE=/state/services-state.json`` takes precedence via CLI defaults.
+
+    Args:
+        repo_root: Optional repository root directory override.
+
+    Returns:
+        Resolved path to ``<data_dir>/state/services-state.json``.
+
+    Raises:
+        ValueError: If ``DATA_DIR`` uses ``~``.
+    """
+    root = (Path(__file__).resolve().parent if repo_root is None else repo_root).resolve()
+    raw_data_dir = os.environ.get("DATA_DIR", "").strip()
+    if not raw_data_dir:
+        env_file = root / ".env"
+        if env_file.is_file():
+            with contextlib.suppress(OSError):
+                for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#") or "=" not in stripped:
+                        continue
+                    key, value = stripped.split("=", 1)
+                    if key.strip() != "DATA_DIR":
+                        continue
+                    cleaned = value.strip()
+                    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"'}:
+                        cleaned = cleaned[1:-1]
+                    elif " #" in cleaned:
+                        cleaned = cleaned.split(" #", 1)[0].rstrip()
+                    raw_data_dir = cleaned.strip()
+                    break
+    if not raw_data_dir:
+        raw_data_dir = "data"
+    if raw_data_dir == "~" or raw_data_dir.startswith(("~/", "~\\")):
+        raise ValueError(
+            "DATA_DIR cannot use '~' because Docker Compose does not expand tilde paths; "
+            "use a relative path (e.g., './data') or an explicit absolute path."
+        )
+    candidate = Path(raw_data_dir)
+    resolved_data = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+    return resolved_data / "state" / "services-state.json"
+
+
+DEFAULT_STATE_FILE = _resolve_default_state_file()
 DEFAULT_PROXY_URL = "http://docker-socket-proxy:2375"
 DEFAULT_OLLAMA_URL = "http://ollama:11434"
 DEFAULT_LISTEN_HOST = "0.0.0.0"  # noqa: S104 - container listens on private Docker network

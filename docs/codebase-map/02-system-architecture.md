@@ -8,17 +8,18 @@ flowchart TB
     START["start_services.py"]
     MGR["manage_services.py"]
     COMPOSE["docker-compose.yml + overrides"]
-    ENV[".env"]
-    CFG["Caddyfile · bifrost/config.json · langfuse/clickhouse/*.xml · searxng/settings-base.yml"]
+    ENV[".env (STACK_PROFILE, DATA_DIR)"]
+    CFG["config/ (caddy · bifrost · searxng · langfuse/clickhouse)"]
+    DATA["data/ (shared · services/n8n/backup · state · runtime)"]
   end
 
   subgraph T2["2. Backend Applications (localai Network)"]
-    subgraph T2_DATA["Core Data, Storage & Inference"]
+    subgraph T2_DATA["Core Data, Storage & Inference (WSL2 ext4 Volumes)"]
       SUPA[("Supabase Stack: db + kong + auth/storage")]
       OLLAMA["ollama (cpu / gpu-nvidia / gpu-amd)"]
       REDIS[("redis (valkey:8-alpine)")]
       QDRANT[("qdrant (optional)")]
-      NEO4J[("neo4j (optional)")]
+      NEO4J[("neo4j (optional · neo4j_data/logs)")]
       LF_PG[("langfuse-postgres")]
       LF_CH[("langfuse-clickhouse")]
       LF_MINIO[("langfuse-minio")]
@@ -44,22 +45,28 @@ flowchart TB
 
   subgraph T5["5. Frontend Web Apps (Edge)"]
     CADDY["caddy (:80/:443, private :8090)"]
-    DASH["dashboard/ static files + /config.json"]
+    DASH["dashboard/ (pure static) + /srv/runtime/dashboard/config.json"]
   end
 
   EXT_LLM(["External LLM Providers & Registries"])
   USER(["Browser / API Client"])
 
   START --> COMPOSE
+  START -->|"scaffolds & generates"| DATA
+  CFG -->|"templates & static mounts"| START
   COMPOSE --> SUPA
   COMPOSE --> BIFROST
   COMPOSE --> CADDY
   MGR -.->|"CLI docker or HTTP proxy"| DSP
   CTRL -->|"HTTP :2375 (control-internal)"| DSP
   CTRL -.->|"GET /api/ps (3s)"| OLLAMA
+  CTRL -->|"rw /state"| DATA
   ENV -.-> COMPOSE
-  CFG -.-> BIFROST
-  CFG -.-> CADDY
+  DATA -.->|"ro runtime/bifrost/config.json"| BIFROST
+  DATA -.->|"rw shared + backup"| N8N
+  DATA -.->|"rw runtime/searxng"| SEARXNG
+  CFG -.->|"ro Caddyfile + addons"| CADDY
+  CFG -.->|"ro clickhouse XML"| LF_CH
 
   BIFROST -->|"http://ollama:11434"| OLLAMA
   BIFROST -.->|"cloud providers"| EXT_LLM
@@ -101,11 +108,12 @@ flowchart TB
 
 ## Private vs. Public deployment boundaries (CONFIRMED)
 
-| Dimension | `--environment private` (`docker-compose.override.private.yml`) | `--environment public` (`docker-compose.override.public.yml` + `.public.supabase.yml`) |
+| Dimension | `--environment private` (`docker-compose.override.private.yml`) | `--environment public` (`docker-compose.override.public.yml`) |
 | :--- | :--- | :--- |
-| **Exposed host ports** | Loopback `127.0.0.1` for all services including Caddy (`80`/`443`/`8090`), `api-gw` (`8000`), and `supavisor` (`5432`/`6543`) via `!override` | Caddy `:80` and `:443` only; `api-gw` and `supavisor` ports reset via `!reset null` |
-| **Control plane** | `docker-socket-proxy` (`control-internal`) + `stack-control` (`RECONCILE_ON_START=true`) + `private-control.caddy` | Not deployed (`caddy-addon/dashboard-api/control.conf` remains empty placeholder) |
-| **Restart policies** | `neo4j`, `langfuse-web/worker`, `clickhouse`, `minio` overridden to `unless-stopped` so stopped optional groups stay stopped | Base `docker-compose.yml` (`restart: always` on Neo4j & Langfuse stack) |
+| **Exposed host ports** | Loopback `127.0.0.1` for all services including Caddy (`80`/`443`/`8090`), `api-gw` (`8000`), and `supavisor` (`5432`/`6543`) via `!override` | Caddy `:80` and `:443` only; `analytics`, `kong`, and `supavisor` ports reset via `!reset null` |
+| **Control plane** | `docker-socket-proxy` (`control-internal`) + `stack-control` (`RECONCILE_ON_START=true`) + `config/caddy/addons/private-control.caddy` | Not deployed (`config/caddy/addons/dashboard-api/control.conf` remains empty placeholder) |
+| **Private relaxations** | `NODES_EXCLUDE=[]` (`n8n`), `LANGFLOW_AUTO_LOGIN=true` | Omitted (`LANGFLOW_AUTO_LOGIN=false` in base Compose) |
+| **State isolation** | `${DATA_DIR:-./data}/state:/state:rw` mounted only in `stack-control` | Caddy has zero access to `data/state/` |
 
 ## Resource limits & healthchecks (CONFIRMED from `docker-compose.yml` & private override)
 
@@ -119,11 +127,11 @@ flowchart TB
 | `bifrost` | `1.0` | `512M` (`memswap_limit: 512M`, `GOMEMLIMIT: 450MiB`) | `http://127.0.0.1:4000/health` (`30s` / `5` retries / `15s` start) |
 | `postgres` (Langfuse) | `0.50` | `512M` | `pg_isready -U postgres` (`3s` / `10` retries) |
 | `minio` | `0.50` | `256M` | `mc ready local` (`1s` / `5` retries) |
-| `redis` | — | — | `redis-cli ping` (`3s` / `10` retries) |
+| `redis` | — | `256M` (`--maxmemory 192mb noeviction`) | `redis-cli ping` (`3s` / `10` retries) |
 | `searxng` | — | — | Python `http://127.0.0.1:8080/healthz` (`30s` / `3` retries / `15s` start) |
 | `stack-control` / `docker-socket-proxy` | `0.25` ea | `128M` / `64M` | — |
 
 Total Langfuse v4 stack RAM ceiling: `1G + 1G + 1536M + 512M + 256M = 4.25 GiB`.
 
 - **Profile sync**: `STACK_PROFILE` in `.env` is exposed via Caddy `/config.json` (`stack_profile`); `stack-control` detects the active Ollama service label (`ollama-gpu`/`ollama-cpu`/`ollama-gpu-amd`) and returns `detected_profile` in `GET /api/control/metrics`.
-- **Folders & Volumes**: See [`docs/folders-and-volumes.md`](../folders-and-volumes.md) for the complete host bind-mount and Docker named-volume inventory.
+- **Folders & Volumes**: See [`docs/folders-and-volumes.md`](../folders-and-volumes.md) for the complete 3-bucket tree, host bind mounts, Docker named volumes, and future container storage conventions.

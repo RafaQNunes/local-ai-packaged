@@ -15,6 +15,8 @@ volumes:
   langfuse_clickhouse_data:
   langfuse_clickhouse_logs:
   langfuse_minio_data:
+  neo4j_data:
+  neo4j_logs:
 
 x-logging: &default-logging
   driver: "json-file"
@@ -183,7 +185,7 @@ services:
       - BIFROST_LANGFUSE_BEARER=${BIFROST_LANGFUSE_SECRET_KEY:+Bearer }${BIFROST_LANGFUSE_SECRET_KEY:-}
     volumes:
       - bifrost_data:/app/data
-      - ./bifrost/config.json:/app/data/config.json:ro
+      - ${DATA_DIR:-./data}/runtime/bifrost/config.json:/app/data/config.json:ro
     cap_drop:
       - ALL
     security_opt:
@@ -216,8 +218,8 @@ services:
       - 5678/tcp
     volumes:
       - n8n_storage:/home/node/.n8n
-      - ./n8n/backup:/backup
-      - ./shared:/data/shared
+      - ${DATA_DIR:-./data}/services/n8n/backup:/backup
+      - ${DATA_DIR:-./data}/shared:/data/shared
 
   qdrant:
     image: qdrant/qdrant:${QDRANT_VERSION:-v1.21.0}
@@ -231,13 +233,11 @@ services:
       - qdrant_storage:/qdrant/storage
 
   neo4j:
-    image: neo4j:${NEO4J_VERSION:-2026.10.2}
+    image: neo4j:${NEO4J_VERSION:-2026.11.0}
     logging: *default-logging
     volumes:
-        - ./neo4j/logs:/logs
-        - ./neo4j/config:/config
-        - ./neo4j/data:/data
-        - ./neo4j/plugins:/plugins
+        - neo4j_logs:/logs
+        - neo4j_data:/data
     expose:
       - 7473/tcp
       - 7474/tcp
@@ -267,9 +267,10 @@ services:
       - 80/tcp
       - ${DASHBOARD_PORT:-8090}/tcp
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./caddy-addon:/etc/caddy/addons:ro
+      - ./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./config/caddy/addons:/etc/caddy/addons:ro
       - ./dashboard:/srv/dashboard:ro
+      - ${DATA_DIR:-./data}/runtime/dashboard:/srv/runtime/dashboard:ro
       - caddy-data:/data:rw
       - caddy-config:/config:rw
     environment:
@@ -365,9 +366,9 @@ services:
     volumes:
       - langfuse_clickhouse_data:/var/lib/clickhouse
       - langfuse_clickhouse_logs:/var/log/clickhouse-server
-      - ./langfuse/clickhouse/config.d/low-memory.xml:/etc/clickhouse-server/config.d/low-memory.xml:ro
-      - ./langfuse/clickhouse/config.d/disable-logs.xml:/etc/clickhouse-server/config.d/disable-logs.xml:ro
-      - ./langfuse/clickhouse/users.d/low-memory-profile.xml:/etc/clickhouse-server/users.d/low-memory-profile.xml:ro
+      - ./config/langfuse/clickhouse/config.d/low-memory.xml:/etc/clickhouse-server/config.d/low-memory.xml:ro
+      - ./config/langfuse/clickhouse/config.d/disable-logs.xml:/etc/clickhouse-server/config.d/disable-logs.xml:ro
+      - ./config/langfuse/clickhouse/users.d/low-memory-profile.xml:/etc/clickhouse-server/users.d/low-memory-profile.xml:ro
     ulimits:
       nofile:
         soft: 262144
@@ -476,7 +477,7 @@ services:
     expose:
       - 8080/tcp
     volumes:
-      - ./searxng:/etc/searxng:rw
+      - ${DATA_DIR:-./data}/runtime/searxng:/etc/searxng:rw
     environment:
       - SEARXNG_BASE_URL=${SEARXNG_HOSTNAME:+https://}${SEARXNG_HOSTNAME:-http://localhost:8081}/
       - GRANIAN_WORKERS=${SEARXNG_GRANIAN_WORKERS:-1}

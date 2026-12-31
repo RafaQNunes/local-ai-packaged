@@ -1,4 +1,4 @@
-# Flow 2 — Bifrost AI Gateway & OTel (`bifrost/`)
+# Flow 2 — Bifrost AI Gateway & OTel (`config/bifrost/` & `data/runtime/bifrost/`)
 
 Archetype strategy: **Infrastructure as Code** (config → container runtime → upstream inference & optional OTel sink). Diagram embedded below.
 
@@ -20,7 +20,7 @@ sequenceDiagram
     BF->>EXT: Provider API call
     EXT-->>BF: Completion response
   end
-  opt otel plugin enabled in bifrost/config.json
+  opt otel plugin enabled in data/runtime/bifrost/config.json
     BF-->>LF: HTTP OTel GenAI trace (Authorization: env.BIFROST_LANGFUSE_BEARER, langfuse-project-id: env.BIFROST_LANGFUSE_PUBLIC_KEY, v4)
   end
   BF-->>Client: OpenAI-compatible JSON / stream
@@ -28,29 +28,30 @@ sequenceDiagram
 
 ## Trigger
 
-- Container boot via `docker-compose.yml:157-198` (`maximhq/bifrost:latest`, `restart: unless-stopped`).
-- HTTP requests to `http://bifrost:4000/v1` (internal Docker DNS) or `http://localhost:4000` (private host loopback, `docker-compose.override.private.yml:16-18`).
-- Periodic Docker healthcheck every `30s` against `http://127.0.0.1:4000/health` (`docker-compose.yml:182-191`).
+- Container boot via `docker-compose.yml` (`maximhq/bifrost:${BIFROST_VERSION:-v2.9.2}`, `restart: unless-stopped`).
+- HTTP requests to `http://bifrost:4000/v1` (internal Docker DNS) or `http://localhost:4000` (private host loopback in `docker-compose.override.private.yml`).
+- Periodic Docker healthcheck every `30s` against `http://127.0.0.1:4000/health`.
 
 ## Path — CONFIRMED unless labelled
 
-1. Compose creates `bifrost` (`docker-compose.yml:157-198`) with `APP_HOST=0.0.0.0`, `APP_PORT=4000`, `APP_DIR=/app/data`, `LOG_LEVEL=${BIFROST_LOG_LEVEL:-info}`, `LOG_STYLE=json`, `GOGC=${BIFROST_GOGC:-100}`, `GOMEMLIMIT=${BIFROST_GOMEMLIMIT:-450MiB}`, plus optional `BIFROST_ENCRYPTION_KEY`, `BIFROST_SETUP_TOKEN`, `BIFROST_LANGFUSE_PUBLIC_KEY`, and derived `BIFROST_LANGFUSE_BEARER` (`Bearer ${BIFROST_LANGFUSE_SECRET_KEY}`).
-2. Hardening and limits (`178-198`): `cap_drop: [ALL]`, `no-new-privileges:true`, `memswap_limit: 512M`, `cpus: "1.0"`, `memory: 512M`.
-3. Mounts (`174-177`): persistent volume `bifrost_data:/app/data`, read-only `./bifrost/config.json:/app/data/config.json:ro`, and read-only `./bifrost:/app/bifrost:ro`.
-4. `bifrost/config.json:3-16` enables SQLite persistence at `/app/data/config.db` (`config_store`) and `/app/data/logs.db` (`logs_store`).
-5. `bifrost/config.json:17-31` registers provider `ollama` at `http://ollama:11434` (`allow_private_network: true`) with wildcard key entry `local-ollama` (`models: ["*"]`, `weight: 1.0`, empty key value).
-6. `bifrost/config.json:32-49` defines the `otel` plugin with `enabled: false`, `service_name: "bifrost-gateway"`, `collector_url: "http://langfuse-web:3000/api/public/otel/v1/traces"`, `traces_enabled: true`, `trace_type: "genai_extension"`, `protocol: "http"`, headers `Authorization: "env.BIFROST_LANGFUSE_BEARER"`, `langfuse-project-id: "env.BIFROST_LANGFUSE_PUBLIC_KEY"`, and `x-langfuse-ingestion-version: "4"`.
-7. **INFERRED**: Client requests to `/v1/*` are routed by Bifrost to Ollama or UI-configured cloud providers and logged into `logs.db`; running `python start_services.py --apply-langfuse` validates raw Langfuse v4 keys in `.env`, flips `otel.enabled` in `bifrost/config.json`, and recreates only `bifrost` so it exports OTel spans to Langfuse v4 with zero Base64 conversion.
-8. `manage_services.py:115` lists `"bifrost"` in `EXCLUDED_SHARED_CONTAINERS`, preventing optional-group stops from shutting down the gateway.
+1. Compose creates `bifrost` with `APP_HOST=0.0.0.0`, `APP_PORT=4000`, `APP_DIR=/app/data`, `LOG_LEVEL=${BIFROST_LOG_LEVEL:-info}`, `LOG_STYLE=json`, `GOGC=${BIFROST_GOGC:-100}`, `GOMEMLIMIT=${BIFROST_GOMEMLIMIT:-450MiB}`, plus optional `BIFROST_ENCRYPTION_KEY`, `BIFROST_SETUP_TOKEN`, `BIFROST_LANGFUSE_PUBLIC_KEY`, and derived `BIFROST_LANGFUSE_BEARER` (`Bearer ${BIFROST_LANGFUSE_SECRET_KEY}`).
+2. Hardening and limits: `cap_drop: [ALL]`, `no-new-privileges:true`, `memswap_limit: 512M`, `cpus: "1.0"`, `memory: 512M`.
+3. Mounts: persistent volume `bifrost_data:/app/data` and read-only `${DATA_DIR:-./data}/runtime/bifrost/config.json:/app/data/config.json:ro` (the legacy `./bifrost:/app/bifrost:ro` mount was removed).
+4. `config/bifrost/config.base.json` (copied to `data/runtime/bifrost/config.json` by `start_services.py`) enables SQLite persistence at `/app/data/config.db` (`config_store`) and `/app/data/logs.db` (`logs_store`).
+5. Registers provider `ollama` at `http://ollama:11434` (`allow_private_network: true`) with wildcard key entry `local-ollama` (`models: ["*"]`, `weight: 1.0`, empty key value).
+6. Defines the `otel` plugin with `enabled: false`, `service_name: "bifrost-gateway"`, `collector_url: "http://langfuse-web:3000/api/public/otel/v1/traces"`, `traces_enabled: true`, `trace_type: "genai_extension"`, `protocol: "http"`, headers `Authorization: "env.BIFROST_LANGFUSE_BEARER"`, `langfuse-project-id: "env.BIFROST_LANGFUSE_PUBLIC_KEY"`, and `x-langfuse-ingestion-version: "4"`.
+7. **CONFIRMED**: Running `python start_services.py --apply-langfuse` validates raw Langfuse v4 keys in `.env`, flips `otel.enabled` in `data/runtime/bifrost/config.json`, and recreates only `bifrost` so it exports OTel spans to Langfuse v4 with zero Base64 conversion.
+8. `manage_services.py` lists `"bifrost"` in `EXCLUDED_SHARED_CONTAINERS`, preventing optional-group stops from shutting down the gateway.
 
 ## Data touched
 
 | Value | Where stored | Written by |
 | :--- | :--- | :--- |
-| Declarative bootstrap config | `bifrost/config.json` (mounted `:ro`) | Developer |
+| Tracked base template | `config/bifrost/config.base.json` | Developer (Git) |
+| Generated runtime config | `data/runtime/bifrost/config.json` (mounted `:ro`) | `start_services.py` |
 | Providers, virtual keys, UI settings | `bifrost_data` volume (`/app/data/config.db`) | Bifrost runtime |
 | Request/usage logs | `bifrost_data` volume (`/app/data/logs.db`) | Bifrost runtime |
-| Local catalog JSONs (gitignored) | `bifrost/datasheet.json`, `bifrost/model-parameters.json` | Developer / external sync (wiring **UNKNOWN**) |
+| Archived unmounted catalog exports | `archive/bifrost/datasheet.json`, `model-parameters.json` | Local archive (unmounted) |
 
 ## Failure modes — CONFIRMED from code, not observed
 
@@ -69,10 +70,10 @@ sequenceDiagram
 
 ## Observations — INFERRED, not verified at runtime
 
-- `maximhq/bifrost:latest` is unpinned (`docker-compose.yml:158`), so `--upgrade` can introduce breaking schema or config changes.
-- `docker-compose.yml:68` whitelists `host.docker.internal,ollama,bifrost` for Langfuse LLM connections.
+- `maximhq/bifrost` is pinned via `BIFROST_VERSION:-v2.9.2` in `docker-compose.yml`.
+- `docker-compose.yml` whitelists `host.docker.internal,ollama,bifrost` for Langfuse LLM connections.
 - `.env.example` ships empty `BIFROST_LANGFUSE_PUBLIC_KEY=` and `BIFROST_LANGFUSE_SECRET_KEY=` defaults; paste raw Langfuse v4 keys post-boot and run `python start_services.py --apply-langfuse`.
 
 ## Where the trace stops
 
-Stops at the `maximhq/bifrost:latest` container boundary; Bifrost Go internals, UI auth setup, and SQLite migrations are external to this repository.
+Stops at the `maximhq/bifrost:${BIFROST_VERSION:-v2.9.2}` container boundary; Bifrost Go internals, UI auth setup, and SQLite migrations are external to this repository.

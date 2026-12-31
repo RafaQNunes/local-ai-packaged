@@ -12,9 +12,19 @@ Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packa
 | [Managing Updates](docs/setup-tutorial.md#53-managing-updates-images-supabase--safe-upgrades) | Pinned vs. rolling tags, backups, `--upgrade`, `--update-supabase`, rollback |
 | [Replicating Configuration](docs/setup-tutorial.md#54-replicating-your-configuration-fresh-machine--clean-rebuild) | 4-layer config map, fresh rebuild, and full data migration |
 | [Troubleshooting](docs/setup-tutorial.md#56-troubleshooting) | Common errors, secret rules, and recovery steps |
-| [Folders & Volumes](docs/folders-and-volumes.md) | Bind mounts, Docker volumes, sizes, and Supabase DB schemas |
+| [Folders & Volumes](docs/folders-and-volumes.md) | 3-bucket layout, bind mounts, Docker volumes, Supabase schemas & future container guide |
 | [Architecture Map](docs/codebase-map/INDEX.md) | Diagrams, data flows, guardrails, and code spine |
 | [WSL 2 Config Example](docs/.wslconfig.example) | Recommended Windows Docker Desktop memory settings |
+
+## Directory Layout
+
+| Path | Tracked? | Purpose |
+| :--- | :---: | :--- |
+| `config/` | Yes | All static configs & templates (`caddy/`, `bifrost/`, `searxng/`, `langfuse/clickhouse/`) |
+| `dashboard/` | Yes | Pure static web UI (`index.html`, `app.js`, `styles.css`) — no runtime config or state |
+| `data/` (`DATA_DIR=./data`) | No | Single unified host-data root: `shared/` (`inbox/`, `media/`, `projects/`, `vault/`), `services/n8n/backup/`, `state/`, `runtime/` |
+| `docker-compose*.yml`, `*.py` | Yes | Orchestration, `start_services.py`, and `manage_services.py` |
+| `supabase/`, `docker-data/`, `archive/` | No | Upstream Supabase checkout, Docker Desktop disk folder, and local archives |
 
 ## Services
 
@@ -30,7 +40,7 @@ Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packa
 | **n8n** | Workflow automation & AI agents | `http://localhost:5678` | `http://n8n:5678` | `n8n` |
 | **Langflow** | Visual RAG & agent builder | `http://localhost:7860` | `http://langflow:7860` | `langflow` |
 | **Qdrant** | Vector database | `http://localhost:6333/dashboard` | `http://qdrant:6333` | `qdrant` |
-| **Neo4j** | Knowledge graph engine | `http://localhost:7474` | `neo4j:7474` / `7687` | `neo4j` |
+| **Neo4j** | Knowledge graph engine (`neo4j_data` volume) | `http://localhost:7474` | `neo4j:7474` / `7687` | `neo4j` |
 | **Langfuse v4** | LLM tracing (`4.25G` RAM cap, ClickHouse + MinIO) | `http://localhost:3000` | `http://langfuse-web:3000` | `langfuse` |
 | **MinIO** | S3 console for Langfuse | `http://localhost:9011` | `http://minio:9000` | `langfuse` |
 
@@ -41,7 +51,7 @@ Based on [coleam00/local-ai-packaged](https://github.com/coleam00/local-ai-packa
 ## Quick Start
 
 ```bash
-python start_services.py --init-env                        # Create .env with 25 secrets + paired JWTs
+python start_services.py --init-env                        # Create .env with 25 secrets + paired JWTs + data/ tree
 python start_services.py --profile <profile> --check       # Preflight (cpu | gpu-nvidia | gpu-amd | none)
 python start_services.py                                   # Boot (saves/reads STACK_PROFILE in .env)
 ```
@@ -54,7 +64,7 @@ For full `.env` notes, public mode (`--environment public`), and post-boot app w
 python manage_services.py status                           # Optional groups status
 python manage_services.py metrics [--json]                 # Live CPU/RAM, detected profile, VRAM
 python manage_services.py stop|start <group|all>           # Toggle any optional group above
-python manage_services.py sync --apply-desired [--dry-run] # Reconcile to services-state.json
+python manage_services.py sync --apply-desired [--dry-run] # Reconcile to data/state/services-state.json
 python start_services.py --apply-langfuse [--dry-run]      # Toggle Bifrost OTel from raw v4 keys
 python start_services.py --upgrade [--update-supabase]     # Pull images (+ optional Supabase) & restart
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down --remove-orphans

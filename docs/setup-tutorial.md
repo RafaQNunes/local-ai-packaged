@@ -110,17 +110,17 @@ On a fresh clone, several paths referenced by Compose and scripts do **not** exi
 
 | Layer / Stage | Path or Location | Status on Fresh Clone | Who Creates It / What You Configure |
 | :--- | :--- | :--- | :--- |
-| **1. Pre-wired repo files** | `bifrost/config.base.json`, `searxng/settings-base.yml`, `langfuse/clickhouse/*.xml`, `Caddyfile`, `docker-compose*.yml` | Present (tracked) | Already configured: Bifrost Ollama provider + opt-in OTel plugin template (`enabled: false`), SearXNG Valkey DB `/0` + HTML/JSON output, Langfuse v4, pinned image version defaults, and Caddy reverse proxy rules with security headers. |
-| **2. Environment (Part 1)** | `.env` | Missing | **You (via `--init-env`)** — run `python start_services.py --init-env` in [Step 1.1](#step-11--create-env). Holds all 25 secrets (including `STACK_CONTROL_TOKEN`), encryption keys, Supabase JWTs/URLs/auth, default Ollama models & GPU settings, optional Bifrost/Langfuse keys, optional image version overrides, SearXNG Granian workers, and Caddy hostnames/ports. |
+| **1. Pre-wired repo files** | `config/bifrost/config.base.json`, `config/searxng/settings-base.yml`, `config/langfuse/clickhouse/*.xml`, `config/caddy/Caddyfile`, `config/caddy/addons/`, `docker-compose*.yml` | Present (tracked) | Already configured: Bifrost Ollama provider + opt-in OTel plugin template (`enabled: false`), SearXNG Valkey DB `/0` + HTML/JSON output, Langfuse v4, pinned image version defaults, and Caddy reverse proxy rules with security headers. |
+| **2. Environment (Part 1)** | `.env` | Missing | **You (via `--init-env`)** — run `python start_services.py --init-env` in [Step 1.1](#step-11--create-env). Holds all 25 secrets (including `STACK_CONTROL_TOKEN`), `DATA_DIR=./data` (plus optional future container overrides), encryption keys, Supabase JWTs/URLs/auth, default Ollama models & GPU settings, optional Bifrost/Langfuse keys, optional image version overrides, SearXNG Granian workers, and Caddy hostnames/ports. |
 | **3. First-boot auto-generated (Part 2)** | `supabase/` | Missing | **Automatic** — `start_services.py` sparse-clones `supabase/supabase` (`master`, `docker/` only) and normalizes `pooler.exs` line endings on Windows. |
 | **3. First-boot auto-generated (Part 2)** | `supabase/docker/.env` | Missing | **Automatic** — `start_services.py` writes a scoped file (LF line endings, `0600` on POSIX) containing only Supabase-referenced keys on every start. **Never edit it directly.** |
-| **3. First-boot auto-generated (Part 2)** | `bifrost/config.json` | Missing | **Automatic** — `start_services.py` copies `bifrost/config.base.json` and toggles `otel.enabled` based on `BIFROST_LANGFUSE_*` keys (gitignored so normal boots keep `git status` clean). |
-| **3. First-boot auto-generated (Part 2)** | `dashboard/config.json` | Missing | **Automatic** — `start_services.py` writes valid escaped JSON for `/config.json` (omitting `stack_profile` and unexposed services in `--environment public`). |
-| **3. First-boot auto-generated (Part 2)** | `searxng/settings.yml` | Missing | **Automatic** — `start_services.py` copies `searxng/settings-base.yml` and generates a random 64-hex `secret_key`. |
-| **3. First-boot auto-generated (Part 2)** | `dashboard/state/services-state.json` | Missing | **Automatic** — created by `manage_services.py sync` during `start_services.py`. |
-| **3. First-boot auto-generated (Part 2)** | `./shared/`, `./neo4j/`, and named Docker volumes (`ollama_storage`, `bifrost_data`, `open-webui`, `n8n_storage`, `valkey-data`, `langfuse_*`, `caddy-*`, `qdrant_storage`, `langflow`) | Missing | **Automatic** — created by Docker Compose on first start (`./shared` mounts into n8n at `/data/shared`). |
+| **3. First-boot auto-generated (Part 2)** | `data/runtime/bifrost/config.json` | Missing | **Automatic** — `start_services.py` copies `config/bifrost/config.base.json` and toggles `otel.enabled` based on `BIFROST_LANGFUSE_*` keys (gitignored under `data/` so normal boots keep `git status` clean). |
+| **3. First-boot auto-generated (Part 2)** | `data/runtime/dashboard/config.json` | Missing | **Automatic** — `start_services.py` writes valid escaped JSON served at `/config.json` (omitting `stack_profile` and unexposed services in `--environment public`). |
+| **3. First-boot auto-generated (Part 2)** | `data/runtime/searxng/settings.yml` | Missing | **Automatic** — `start_services.py` copies `config/searxng/settings-base.yml` and generates a random 64-hex `secret_key`. |
+| **3. First-boot auto-generated (Part 2)** | `data/state/services-state.json` | Missing | **Automatic** — created by `manage_services.py sync` during `start_services.py`. |
+| **3. First-boot auto-generated (Part 2)** | `data/shared/{inbox,media,projects,vault}`, `data/services/n8n/backup/`, and named Docker volumes (`ollama_storage`, `neo4j_data`, `neo4j_logs`, `bifrost_data`, `open-webui`, `n8n_storage`, `valkey-data`, `langfuse_*`, `caddy-*`, `qdrant_storage`, `langflow`) | Missing | **Automatic** — `start_services.py` ensures the `data/` subdirectories exist (`data/shared/` mounts into n8n at `/data/shared` and prepares `media/`, `projects/`, `vault/` for future containers); Compose creates named volumes on WSL2 `ext4` on first start. |
 | **4. App UIs (Part 3)** | Browser UIs after first boot | Configured after boot | Admin/owner accounts, Langfuse API keys (unless using `LANGFUSE_INIT_*`), Bifrost cloud provider keys & Virtual Keys, Open WebUI → Bifrost & SearXNG connections, n8n credentials, and Supabase `pgvector` extension / buckets / tables. |
-| **5. Not needed** | `archive/`, `bifrost/datasheet.json`, `bifrost/model-parameters.json` | Missing | Optional personal/local files ignored by Git. Bifrost automatically syncs its own model catalog inside `bifrost_data`. |
+| **5. Not needed** | `archive/` (incl. `archive/bifrost/datasheet.json`, `model-parameters.json`) | Missing | Optional personal/local files ignored by Git. Bifrost automatically syncs its own model catalog inside `bifrost_data`. |
 
 </details>
 
@@ -150,7 +150,7 @@ python start_services.py --init-env --profile <profile> --check # replace <profi
 What `--init-env` does (and why it is safe):
 
 - **Never overwrites** an existing `.env` file (exits with status `1` if `.env` already exists).
-- **Refuses to run** if persistent database directories (`supabase/docker/volumes/db/data` or `neo4j/data`) already contain data, preventing accidental rotation of immutable secrets.
+- **Refuses to run** if persistent database directories (`supabase/docker/volumes/db/data`) already contain data, preventing accidental rotation of immutable secrets (and warns if named volumes like `localai_neo4j_data` already exist).
 - **Never prints secret values** to your terminal — it lists only the key names populated.
 - **Uses Python's standard library only** (works identically in Windows PowerShell, Linux, macOS, and Git Bash — no `openssl` or `sh` required).
 
@@ -381,8 +381,8 @@ If you skip this fast-track, leave all `LANGFUSE_INIT_*` lines commented out and
 
 No required `.env` variables are needed for SearXNG or Redis in private mode:
 
-- `start_services.py` automatically creates `searxng/settings.yml` from `searxng/settings-base.yml` and generates a random 64-hex `secret_key`.
-- SearXNG connects to shared `redis` (`valkey:8-alpine`) at `valkey://redis:6379/0` with empty auth (`REDIS_AUTH`). If you ever enable `--requirepass` on Valkey, update `REDIS_AUTH` and `searxng/settings-base.yml` together.
+- `start_services.py` automatically creates `data/runtime/searxng/settings.yml` from `config/searxng/settings-base.yml` and generates a random 64-hex `secret_key`.
+- SearXNG connects to shared `redis` (`valkey:8-alpine`) at `valkey://redis:6379/0` with empty auth (`REDIS_AUTH`). If you ever enable `--requirepass` on Valkey, update `REDIS_AUTH` and `config/searxng/settings-base.yml` together.
 - Optional Granian concurrency tuning (defaults suit single-node local use):
 
 ```env
@@ -410,7 +410,7 @@ Only apply these steps if deploying to a public server with a domain:
 2. In `.env`, uncomment `DASHBOARD_HOSTNAME`, `N8N_HOSTNAME`, `WEBUI_HOSTNAME`, `LANGFLOW_HOSTNAME`, `SUPABASE_HOSTNAME`, `LANGFUSE_HOSTNAME`, `NEO4J_HOSTNAME`, and set `LETSENCRYPT_EMAIL=you@yourdomain.com`.
 3. Update `NEXTAUTH_URL=https://langfuse.yourdomain.com`, `SUPABASE_PUBLIC_URL=https://supabase.yourdomain.com`, `API_EXTERNAL_URL=https://supabase.yourdomain.com/auth/v1`, and `SITE_URL=https://<your-app-url>`.
 4. Lock down Langflow: uncomment `LANGFLOW_AUTO_LOGIN=false`, `LANGFLOW_SUPERUSER`, `LANGFLOW_SUPERUSER_PASSWORD`, and `LANGFLOW_SECRET_KEY`.
-5. Keep `{$BIFROST_HOSTNAME}` commented in [`Caddyfile`](../Caddyfile) until you enable Bifrost dashboard auth inside the UI ([Step 3.3](#step-33--bifrost-ai-gateway-httplocalhost4000)); then uncomment the block in `Caddyfile` and `BIFROST_HOSTNAME` in `.env`.
+5. Keep `{$BIFROST_HOSTNAME}` commented in [`config/caddy/Caddyfile`](../config/caddy/Caddyfile) until you enable Bifrost dashboard auth inside the UI ([Step 3.3](#step-33--bifrost-ai-gateway-httplocalhost4000)); then uncomment the block in `config/caddy/Caddyfile` and `BIFROST_HOSTNAME` in `.env`.
 6. Keep `{$OLLAMA_HOSTNAME}` and `{$SEARXNG_HOSTNAME}` commented out unless protected with authentication (neither has built-in auth).
 7. Start with `python start_services.py --profile <profile> --environment public` (`docker-compose.override.public.yml` resets non-Caddy ports so only `:80` and `:443` are exposed; `stack-control` and `docker-socket-proxy` are not deployed).
 
@@ -420,7 +420,7 @@ Only apply these steps if deploying to a public server with a domain:
 
 Even though we defer Neo4j, Langflow, and Qdrant UI configuration to [Part 4](#part-4--secondary-services-appendix-neo4j-langflow-qdrant), check these pre-boot items now:
 
-- **Neo4j**: Already replaced with a random `neo4j/<password>` by `--init-env`. (If editing manually, set it before first boot — Neo4j applies `NEO4J_AUTH` **only when `./neo4j/data` is empty**, and `start_services.py --check` warns if left as `neo4j/password`.)
+- **Neo4j**: Already replaced with a random `neo4j/<password>` by `--init-env`. (If editing manually, set it before first boot — Neo4j applies `NEO4J_AUTH` **only when the `neo4j_data` volume is empty**, and `start_services.py --check` warns if left as `neo4j/password`.)
 - **Langflow**: Nothing required in `.env` for `--environment private` (`LANGFLOW_AUTO_LOGIN` defaults to `true` in `docker-compose.override.private.yml` only; base Compose defaults to `false`). For public deployments, follow Step 1.8.
 - **Qdrant**: Nothing required in `.env`.
 
@@ -453,10 +453,10 @@ What happens automatically on first boot (expect several minutes for image & mod
 1. Validates `.env`, ensures `STACK_CONTROL_TOKEN` exists, and sparse-clones `./supabase/` (`docker/` only) from GitHub.
 2. Normalizes Windows CRLF → LF line endings in `supabase/docker/volumes/pooler/pooler.exs`.
 3. Writes a **scoped `supabase/docker/.env`** (LF line endings, `0600` on POSIX; only Supabase-referenced keys).
-4. Generates `bifrost/config.json` (from `bifrost/config.base.json`), `dashboard/config.json`, and `searxng/settings.yml` (from `searxng/settings-base.yml` with a random `secret_key`).
+4. Ensures `data/` subdirectories exist and generates `data/runtime/bifrost/config.json` (from `config/bifrost/config.base.json`), `data/runtime/dashboard/config.json`, and `data/runtime/searxng/settings.yml` (from `config/searxng/settings-base.yml` with a random `secret_key`).
 5. Runs a single dependency-ordered Docker Compose pass (`-p localai --remove-orphans`): waits for `db` healthy before Supabase services & `n8n`, `redis` healthy before `searxng` & Langfuse, and `postgres`/`clickhouse`/`minio` healthy before `langfuse-web`/`worker`.
 6. Launches `ollama-pull-llama-*` to pull `DEFAULT_CHAT_MODEL` (`gemma4:e2b`) and `DEFAULT_EMBEDDING_MODEL` (`bge-m3`).
-7. Refreshes `dashboard/state/services-state.json` and prints `Dashboard available at: http://localhost:8090`.
+7. Refreshes `data/state/services-state.json` and prints `Dashboard available at: http://localhost:8090`.
 
 Watch the model download finish with:
 
@@ -474,7 +474,7 @@ Since this walkthrough defers **Neo4j**, **Langflow**, **Langfuse**, and **Qdran
 python manage_services.py stop neo4j langflow langfuse qdrant
 ```
 
-In private mode, `stack-control` saves this desired state to `dashboard/state/services-state.json` and reconciles it automatically on future restarts (`RECONCILE_ON_START=true`). Shared `redis`, `caddy`, `db`, and `bifrost` are protected and never stopped by `manage_services.py`.
+In private mode, `stack-control` saves this desired state to `data/state/services-state.json` and reconciles it automatically on future restarts (`RECONCILE_ON_START=true`). Shared `redis`, `caddy`, `db`, and `bifrost` are protected and never stopped by `manage_services.py`.
 
 ---
 
@@ -532,7 +532,7 @@ Configure the apps **in the order below** so each service's generated keys and U
      BIFROST_LANGFUSE_SECRET_KEY=sk-lf-<your-langfuse-secret-key>
      ```
 
-   - Run the automated apply helper (validates both keys, sets `otel.enabled: true` in generated [`bifrost/config.json`](../bifrost/config.base.json), and recreates only `bifrost` if it is running):
+   - Run the automated apply helper (validates both keys, sets `otel.enabled: true` in generated `data/runtime/bifrost/config.json`, seeded from [`config/bifrost/config.base.json`](../config/bifrost/config.base.json), and recreates only `bifrost` if it is running):
 
      ```bash
      python start_services.py --apply-langfuse
@@ -563,7 +563,7 @@ Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), st
 
 1. Open `http://localhost:4000`.
 2. **Verify Pre-Wired Ollama Provider**:
-   - Open **Providers** and confirm `ollama` is already configured (seeded from [`bifrost/config.base.json`](../bifrost/config.base.json) → generated `bifrost/config.json`) pointing to `http://ollama:11434` with wildcard models `["*"]`.
+   - Open **Providers** and confirm `ollama` is already configured (seeded from [`config/bifrost/config.base.json`](../config/bifrost/config.base.json) → generated `data/runtime/bifrost/config.json`) pointing to `http://ollama:11434` with wildcard models `["*"]`.
 3. **Add Cloud Providers (Required)**:
    - Add API keys for any external providers you use (OpenAI, Anthropic, Google Gemini, OpenRouter, etc.). They are stored encrypted in `bifrost_data/config.db` using `BIFROST_ENCRYPTION_KEY`.
 4. **Create Virtual Keys**:
@@ -572,7 +572,7 @@ Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), st
 5. **Enable Dashboard Auth / Security**:
    - Configure authentication in Bifrost **Security** settings (mandatory before ever exposing `BIFROST_HOSTNAME` in `Caddyfile`).
 6. **Optional — Verify Langfuse v4 OTel Tracing**:
-   - If you completed Step 3.2 and ran `python start_services.py --apply-langfuse`, `otel.enabled` in generated `bifrost/config.json` is already set to `true` and `bifrost` was already recreated with `Authorization: Bearer <secret>` + `langfuse-project-id: <public>` headers.
+   - If you completed Step 3.2 and ran `python start_services.py --apply-langfuse`, `otel.enabled` in generated `data/runtime/bifrost/config.json` is already set to `true` and `bifrost` was already recreated with `Authorization: Bearer <secret>` + `langfuse-project-id: <public>` headers.
    - Send a test request through `http://bifrost:4000/v1` (or via Open WebUI / n8n after Steps 3.4–3.5) and confirm a trace appears in Langfuse (`http://localhost:3000`).
 
 > [!TIP]
@@ -617,7 +617,7 @@ Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), st
    | **SearXNG (HTTP Request)** | Method: `GET` · URL: `http://searxng:8080/search?q={{ encodeURIComponent($json.query) }}&format=json` |
 
 3. **Local Files for RAG / Automation**:
-   - Host folder `./shared` is mounted inside n8n at `/data/shared`.
+   - Host folder `${DATA_DIR:-./data}/shared` (`inbox/`, `media/`, `projects/`, `vault/`) is mounted inside n8n at `/data/shared` (and `${DATA_DIR:-./data}/services/n8n/backup` at `/backup`).
    - `NODES_EXCLUDE=[]` is pre-configured so `LocalFileTrigger` and `ExecuteCommand` nodes work out of the box in n8n v2+.
 
 ---
@@ -655,7 +655,7 @@ SearXNG has **no admin UI**. It is already pre-configured with `valkey://redis:6
    curl -sS -H "X-Forwarded-For: 127.0.0.1" "http://localhost:8081/search?q=localai&format=json" | head -c 500
    ```
 
-2. To customize search engines, language defaults, or safe search later, edit `searxng/settings.yml` (gitignored, generated on first boot) and restart SearXNG:
+2. To customize search engines, language defaults, or safe search later, edit `data/runtime/searxng/settings.yml` (gitignored, generated on first boot) and restart SearXNG:
 
    ```bash
    docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml restart searxng
@@ -669,7 +669,7 @@ These three optional services are deferred from the main walkthrough. Enable any
 
 | Service | Start Command | Local URL | Internal Docker DNS | Minimal Notes When Enabling Later |
 | :--- | :--- | :--- | :--- | :--- |
-| **Neo4j** | `python manage_services.py start neo4j` | `http://localhost:7474` | `neo4j:7474` / `bolt://neo4j:7687` | Uses `NEO4J_AUTH` set in Step 1.9 (applied only when `./neo4j/data` is empty). Plugins go in `./neo4j/plugins`. RAM capped at `1G` (heap `256M–512M`, pagecache `256M`). |
+| **Neo4j** | `python manage_services.py start neo4j` | `http://localhost:7474` | `neo4j:7474` / `bolt://neo4j:7687` | Uses `NEO4J_AUTH` set in Step 1.9 (applied only when the `neo4j_data` volume is empty). RAM capped at `1G` (heap `256M–512M`, pagecache `256M`). |
 | **Langflow** | `python manage_services.py start langflow` | `http://localhost:7860` | `http://langflow:7860` | Uses local SQLite (`langflow` volume, capped at `2G` RAM / `2.0` CPUs). Configure Global Variables in UI (Bifrost Virtual Key, `http://bifrost:4000/v1`). For optional Langfuse tracing, set `LANGFLOW_LANGFUSE_PUBLIC_KEY` and `LANGFLOW_LANGFUSE_SECRET_KEY` in `.env` (leave `LANGFUSE_BASE_URL` unset or `http://langfuse-web:3000`) and recreate `langflow`. |
 | **Qdrant** | `python manage_services.py start qdrant` | `http://localhost:6333/dashboard` | `http://qdrant:6333` *(gRPC `6334`)* | No API key configured by default (`qdrant_storage` volume). Create collections directly from n8n/Langflow or the dashboard. Local-only (not routed through Caddy). |
 
@@ -702,7 +702,7 @@ python manage_services.py stop neo4j langflow qdrant
 For the compact command list, see [README.md → Day-2 Commands](../README.md#day-2-commands). Common extras:
 
 ```bash
-# Preview or apply saved desired state from dashboard/state/services-state.json
+# Preview or apply saved desired state from data/state/services-state.json
 python manage_services.py sync --apply-desired --dry-run
 python manage_services.py sync --apply-desired
 
@@ -739,7 +739,7 @@ Images are split into **pinned** (stateful/critical) and **rolling** channels so
    docker exec langfuse-postgres pg_dumpall -U postgres > backup-langfuse-db.sql
    docker exec n8n n8n export:workflow --all --output=/backup/workflows.json
    ```
-   Briefly stop containers before snapshotting `neo4j/data`, `bifrost_data`, `langflow`, `qdrant_storage`, `open-webui`, `langfuse_minio_data`, or `db-config` (`pgsodium` key).
+   Briefly stop containers before snapshotting `neo4j_data`, `bifrost_data`, `langflow`, `qdrant_storage`, `open-webui`, `langfuse_minio_data`, or `db-config` (`pgsodium` key).
 3. **Bump the tag**: override in `.env` (quick single-host test) or update the default in `docker-compose.yml` / `docker-compose.override.private.yml` (and `.env.example` comment) so all replicas stay aligned. For strict `docker-socket-proxy` pinning, inspect its digest (`docker image inspect tecnativa/docker-socket-proxy:lts --format "{{index .RepoDigests 0}}"`) and pin by `@sha256:...`.
 4. **Apply & verify**:
    ```bash
@@ -759,12 +759,12 @@ Images are split into **pinned** (stateful/critical) and **rolling** channels so
 
 | Layer | Examples | Tracked in Git? | How It Is Replicated |
 | :--- | :--- | :--- | :--- |
-| **1. Declarative config** | `docker-compose*.yml`, `Caddyfile`, `caddy-addon/`, `bifrost/config.base.json`, `searxng/settings-base.yml`, `langfuse/clickhouse/*.xml`, `dashboard/` | **Yes** | `git clone` / `git pull` |
-| **2. Generated runtime** | `bifrost/config.json`, `dashboard/config.json`, `searxng/settings.yml`, `supabase/docker/.env`, `supabase/` | No (`.gitignore`) | Regenerated by `python start_services.py` |
-| **3. Secrets & state** | `.env`, `dashboard/state/services-state.json` | No (`.gitignore`) | Password manager / backup (or `--init-env` for a fresh install) |
-| **4. Persisted data** | `db` + `db-config` + `storage/`, Langfuse stores, `bifrost_data`, `langflow`, `n8n_storage`, `open-webui`, `ollama_storage`, `neo4j/data`, `qdrant_storage` | No | Restore from backups (see [folders-and-volumes.md](folders-and-volumes.md)) |
+| **1. Declarative config** | `docker-compose*.yml`, `config/caddy/`, `config/bifrost/config.base.json`, `config/searxng/settings-base.yml`, `config/langfuse/clickhouse/*.xml`, `dashboard/` | **Yes** | `git clone` / `git pull` |
+| **2. Generated runtime** | `data/runtime/bifrost/config.json`, `data/runtime/dashboard/config.json`, `data/runtime/searxng/settings.yml`, `supabase/docker/.env`, `supabase/` | No (`.gitignore`) | Regenerated by `python start_services.py` |
+| **3. Secrets & state** | `.env`, `data/state/services-state.json` | No (`.gitignore`) | Password manager / backup (or `--init-env` for a fresh install) |
+| **4. Persisted data** | `db` + `db-config` + `storage/`, Langfuse stores, `bifrost_data`, `langflow`, `n8n_storage`, `open-webui`, `ollama_storage`, `neo4j_data`, `neo4j_logs`, `qdrant_storage`, `data/shared/`, `data/services/n8n/backup/` | No | Restore from backups (see [folders-and-volumes.md](folders-and-volumes.md)) |
 
-- **Config-only rebuild**: clone repo → restore `.env` (or run `python start_services.py --init-env --profile <profile> --check`) → optionally copy `services-state.json` and `n8n/backup/` → run `python start_services.py` → complete [Part 3](#part-3--in-app-configurations-post-boot-dependency-order) (or import workflows & re-run `--apply-langfuse`).
+- **Config-only rebuild**: clone repo → restore `.env` (or run `python start_services.py --init-env --profile <profile> --check`) → optionally copy `data/state/services-state.json` and `data/services/n8n/backup/` → run `python start_services.py` → complete [Part 3](#part-3--in-app-configurations-post-boot-dependency-order) (or import workflows & re-run `--apply-langfuse`).
 - **Full data migration**: clone the same commit → copy `.env` (immutable secrets!) and `services-state.json` → restore bind mounts and `localai_*` volumes (**especially `db-config`** and `supabase/docker/volumes/db/data/`) → run `--check`, then `python start_services.py`.
 
 ### 5.5 Separate Data Stores (Backup Awareness)
@@ -787,9 +787,9 @@ Never mix backups or migrations between these separate stores (full inventory in
 | `STACK_CONTROL_TOKEN` missing or `401` on `/api/control/*` | Calling `stack-control` directly without token | Run `python start_services.py` (auto-generates token and injects via Caddy). |
 | Connection refused inside n8n / Open WebUI / Langflow | Used `http://localhost:...` inside a container | Switch to the **Internal Docker DNS** address (`http://ollama:11434`, `http://bifrost:4000/v1`, `db:5432`, `http://kong:8000`, `http://searxng:8080`, `http://langfuse-web:3000`). |
 | `BIFROST_LANGFUSE_AUTH` deprecated / OTel 401 errors | Using legacy Base64 `BIFROST_LANGFUSE_AUTH`, swapped keys, or wrong secret prefix | Remove `BIFROST_LANGFUSE_AUTH`, set raw `BIFROST_LANGFUSE_PUBLIC_KEY` (v4 Project ID or `pk-lf-...`) and `BIFROST_LANGFUSE_SECRET_KEY` (`sk-lf-...`) in `.env`, and run `python start_services.py --apply-langfuse`. |
-| Bifrost OTel enabled but no traces appear | `otel.enabled` still `false` in generated `bifrost/config.json`, or `langfuse` group is stopped | Start `langfuse` (`python manage_services.py start langfuse`) and run `python start_services.py --apply-langfuse`. |
+| Bifrost OTel enabled but no traces appear | `otel.enabled` still `false` in generated `data/runtime/bifrost/config.json`, or `langfuse` group is stopped | Start `langfuse` (`python manage_services.py start langfuse`) and run `python start_services.py --apply-langfuse`. |
 | Open WebUI ignores new `DEFAULT_MODELS` in `.env` | Already initialized in `webui.db` (`PersistentConfig`) | Change the default model in Open WebUI **Admin Panel → Settings**. |
-| SearXNG restart loop on Linux | Container cannot write `searxng/settings.yml` | Run `chmod 755 searxng` and restart `searxng`. |
+| SearXNG restart loop on Linux | Container cannot write `data/runtime/searxng/settings.yml` | Run `chmod 755 data/runtime/searxng` and restart `searxng`. |
 | `supabase/` files missing or corrupted | Interrupted first clone | Back up `supabase/docker/volumes/db/data` first if initialized! On an empty clone, delete `./supabase/` and re-run `python start_services.py --profile <profile>`. |
-| `services-state.json.corrupt.<ts>` created on boot | Malformed JSON in `dashboard/state/services-state.json` | Startup reconcile skipped auto-start for safety; inspect the file or run `python manage_services.py sync`. |
+| `services-state.json.corrupt.<ts>` created on boot | Malformed JSON in `data/state/services-state.json` | Startup reconcile skipped auto-start for safety; inspect the file or run `python manage_services.py sync`. |
 | Supabase Auth/DB fails after changing `POSTGRES_PASSWORD` | Old volume initialized with previous password | Revert to the original password to keep data — or on a fresh disposable install, wipe `supabase/docker/volumes/db/data` and restart. |

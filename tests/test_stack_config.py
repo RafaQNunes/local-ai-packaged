@@ -89,6 +89,26 @@ def test_docker_compose_invariants() -> None:
     assert "QDRANT_VERSION:-" in text
     assert "BIFROST_VERSION:-" in text
     assert "LANGFLOW_VERSION:-" in text
+    assert "neo4j_data:" in text
+    assert "neo4j_logs:" in text
+    assert "- neo4j_data:/data" in text
+    assert "- neo4j_logs:/logs" in text
+    assert "./neo4j/" not in text
+    assert "./bifrost/" not in text
+    assert "./searxng:" not in text
+    assert "./Caddyfile:" not in text
+    assert "./caddy-addon:" not in text
+    assert "./langfuse/clickhouse/" not in text
+    assert "./n8n/backup:" not in text
+    assert "./shared:" not in text
+    assert "${DATA_DIR:-./data}/runtime/bifrost/config.json:/app/data/config.json:ro" in text
+    assert "${DATA_DIR:-./data}/services/n8n/backup:/backup" in text
+    assert "${DATA_DIR:-./data}/shared:/data/shared" in text
+    assert "${DATA_DIR:-./data}/runtime/dashboard:/srv/runtime/dashboard:ro" in text
+    assert "${DATA_DIR:-./data}/runtime/searxng:/etc/searxng:rw" in text
+    assert "./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" in text
+    assert "./config/caddy/addons:/etc/caddy/addons:ro" in text
+    assert "./config/langfuse/clickhouse/config.d/low-memory.xml:" in text
     assert "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}" not in text
     assert "    - CUDA_VISIBLE_DEVICES\n" in text
     assert "host.docker.internal,ollama,bifrost" in text
@@ -109,7 +129,9 @@ def test_docker_compose_invariants() -> None:
 
 def test_bifrost_config_json_structure() -> None:
     """Tracked Bifrost config.base.json must disable OTel by default and keep SQLite/Ollama wiring."""
-    data = json.loads((REPO_ROOT / "bifrost" / "config.base.json").read_text(encoding="utf-8"))
+    data = json.loads(
+        (REPO_ROOT / "config" / "bifrost" / "config.base.json").read_text(encoding="utf-8")
+    )
     assert data["config_store"]["enabled"] is True
     assert data["config_store"]["type"] == "sqlite"
     assert data["logs_store"]["enabled"] is True
@@ -132,7 +154,7 @@ def test_bifrost_config_json_structure() -> None:
 
 def test_langfuse_clickhouse_xml_configs() -> None:
     """All ClickHouse XML overrides must parse and satisfy the 26.8 projection sanity check."""
-    xml_files = sorted((REPO_ROOT / "langfuse" / "clickhouse").rglob("*.xml"))
+    xml_files = sorted((REPO_ROOT / "config" / "langfuse" / "clickhouse").rglob("*.xml"))
     assert len(xml_files) == 3
 
     pool_size = 0
@@ -152,7 +174,7 @@ def test_langfuse_clickhouse_xml_configs() -> None:
 
 def test_searxng_settings_base_uses_valkey() -> None:
     """SearXNG base settings should use the non-deprecated valkey.url section."""
-    text = (REPO_ROOT / "searxng" / "settings-base.yml").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "config" / "searxng" / "settings-base.yml").read_text(encoding="utf-8")
     assert "valkey:\n" in text.replace("\r\n", "\n")
     assert "valkey://redis:6379/0" in text
     assert not re.search(r"^redis:\s*$", text, re.MULTILINE)
@@ -773,17 +795,26 @@ def test_profile_and_metrics_config_invariants() -> None:
     assert "LANGFLOW_AUTO_LOGIN=${LANGFLOW_AUTO_LOGIN:-true}" in private_override
     assert "DOCKER_SOCKET_PROXY_VERSION:-lts" in private_override
 
-    control_addon = (REPO_ROOT / "caddy-addon" / "private-control.caddy").read_text(
+    control_addon = (REPO_ROOT / "config" / "caddy" / "addons" / "private-control.caddy").read_text(
         encoding="utf-8"
     )
     assert "header_up X-Control-Token {$STACK_CONTROL_TOKEN}" in control_addon
 
-    caddyfile = (REPO_ROOT / "Caddyfile").read_text(encoding="utf-8")
+    assert (
+        "./config/caddy/addons/private-control.caddy:/etc/caddy/addons/dashboard-api/control.conf:ro"
+        in private_override
+    )
+    assert "${DATA_DIR:-./data}/state:/state:rw" in private_override
+    assert "./dashboard/state:" not in private_override
+
+    caddyfile = (REPO_ROOT / "config" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
     assert "handle /state/*" not in caddyfile
+    assert "root * /srv/runtime/dashboard" in caddyfile
     assert "(security_headers)" in caddyfile
     assert "file_server" in caddyfile
     assert "Granian" in caddyfile
     assert "uWSGI" not in caddyfile
+    assert "\nDATA_DIR=./data\n" in env_example
 
 
 def test_set_env_value_replaces_appends_and_preserves_comments(tmp_path: Path) -> None:
@@ -908,10 +939,10 @@ def test_compose_var_pattern_captures_nested_defaults() -> None:
 
 def test_ensure_bifrost_config_and_dashboard_config_generation(tmp_path: Path) -> None:
     """ensure_bifrost_config copies template; generate_dashboard_config escapes JSON and redacts public."""
-    base_cfg = tmp_path / "bifrost" / "config.base.json"
+    base_cfg = tmp_path / "config" / "bifrost" / "config.base.json"
     base_cfg.parent.mkdir(parents=True)
     base_cfg.write_text('{"plugins": [{"name": "otel", "enabled": false}]}\n', encoding="utf-8")
-    runtime_cfg = tmp_path / "bifrost" / "config.json"
+    runtime_cfg = tmp_path / "data" / "runtime" / "bifrost" / "config.json"
 
     assert (
         start_services.ensure_bifrost_config(
@@ -938,7 +969,7 @@ def test_ensure_bifrost_config_and_dashboard_config_generation(tmp_path: Path) -
     priv_out = start_services.generate_dashboard_config(
         environment="private",
         env_path=env_file,
-        output_path=tmp_path / "dashboard" / "config.json",
+        output_path=tmp_path / "data" / "runtime" / "dashboard" / "config.json",
         repo_root=tmp_path,
     )
     priv_data = json.loads(priv_out.read_text(encoding="utf-8"))
@@ -948,7 +979,7 @@ def test_ensure_bifrost_config_and_dashboard_config_generation(tmp_path: Path) -
     pub_out = start_services.generate_dashboard_config(
         environment="public",
         env_path=env_file,
-        output_path=tmp_path / "dashboard" / "config.json",
+        output_path=tmp_path / "data" / "runtime" / "dashboard" / "config.json",
         repo_root=tmp_path,
     )
     pub_data = json.loads(pub_out.read_text(encoding="utf-8"))
@@ -1009,3 +1040,131 @@ def test_prepare_supabase_env_writes_lf_line_endings(tmp_path: Path) -> None:
     assert "UNRELATED" not in written
     raw_bytes = (supa_dir / ".env").read_bytes()
     assert b"\r\n" not in raw_bytes
+
+
+def test_resolve_data_dir_and_ensure_data_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """resolve_data_dir must handle defaults, relative paths, and external paths cleanly."""
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env_file = repo / ".env"
+
+    assert start_services.resolve_data_dir(env_file, repo_root=repo) == (repo / "data").resolve()
+
+    env_file.write_text("DATA_DIR=./custom-data\n", encoding="utf-8")
+    assert (
+        start_services.resolve_data_dir(env_file, repo_root=repo)
+        == (repo / "custom-data").resolve()
+    )
+
+    external = (tmp_path / "external-data").resolve()
+    env_file.write_text(f"DATA_DIR={external}\n", encoding="utf-8")
+    resolved_external = start_services.resolve_data_dir(env_file, repo_root=repo)
+    assert resolved_external == external
+
+    # check_only reports missing dirs without creating them.
+    missing = start_services.ensure_data_directories(
+        resolved_external, check_only=True, repo_root=repo
+    )
+    assert len(missing) == len(start_services.DATA_SUBDIRS)
+    assert not resolved_external.exists()
+
+    # Normal mode creates all expected subdirs idempotently.
+    created = start_services.ensure_data_directories(
+        resolved_external, check_only=False, repo_root=repo
+    )
+    assert len(created) == len(start_services.DATA_SUBDIRS)
+    for rel_dir in start_services.DATA_SUBDIRS:
+        assert (resolved_external / rel_dir).is_dir()
+    assert (
+        start_services.ensure_data_directories(resolved_external, check_only=False, repo_root=repo)
+        == []
+    )
+
+    # External data_dir allows generating runtime dashboard config cleanly outside repo_root.
+    dash_out = start_services.generate_dashboard_config(
+        environment="private",
+        env_path=env_file,
+        output_path=start_services.dashboard_runtime_config_path(resolved_external),
+        repo_root=repo,
+        data_dir=resolved_external,
+    )
+    assert dash_out.exists()
+    assert dash_out.parent == resolved_external / "runtime" / "dashboard"
+
+    # Relative escape via DATA_DIR must still be rejected.
+    env_file.write_text("DATA_DIR=../escape\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="outside repository root"):
+        start_services.resolve_data_dir(env_file, repo_root=repo)
+
+    # Process environment overrides .env (matches Docker Compose precedence).
+    env_file.write_text("DATA_DIR=./custom-data\n", encoding="utf-8")
+    env_override = (tmp_path / "env-override").resolve()
+    monkeypatch.setenv("DATA_DIR", str(env_override))
+    assert start_services.resolve_data_dir(env_file, repo_root=repo) == env_override
+    monkeypatch.delenv("DATA_DIR", raising=False)
+
+    # Tilde paths must be rejected because Docker Compose does not expand '~'.
+    for tilde_value in ("~", "~/myhub", "~\\myhub"):
+        env_file.write_text(f"DATA_DIR={tilde_value}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="tilde"):
+            start_services.resolve_data_dir(env_file, repo_root=repo)
+
+
+def test_generate_searxng_secret_key_uses_config_template_and_data_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """generate_searxng_secret_key must read config/searxng/, write data/runtime/searxng/, and reject symlinks."""
+    base = tmp_path / "config" / "searxng" / "settings-base.yml"
+    base.parent.mkdir(parents=True)
+    base.write_text(
+        'server:\n  secret_key: "ultrasecretkey"\nvalkey:\n  url: valkey://redis:6379/0\n',
+        encoding="utf-8",
+    )
+    data_dir = tmp_path / "data"
+
+    start_services.generate_searxng_secret_key(
+        check_only=True, data_dir=data_dir, repo_root=tmp_path
+    )
+    target = data_dir / "runtime" / "searxng" / "settings.yml"
+    assert not target.exists()
+
+    start_services.generate_searxng_secret_key(
+        check_only=False, data_dir=data_dir, repo_root=tmp_path
+    )
+    assert target.exists()
+    rendered = target.read_text(encoding="utf-8")
+    assert "ultrasecretkey" not in rendered
+    assert "valkey://redis:6379/0" in rendered
+
+    original_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == target:
+            return True
+        return original_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    with pytest.raises(ValueError, match="symlink or junction"):
+        start_services.generate_searxng_secret_key(
+            check_only=True, data_dir=data_dir, repo_root=tmp_path
+        )
+
+
+def test_gitignore_consolidates_data_root() -> None:
+    """Root .gitignore must ignore data/ without stale top-level runtime entries."""
+    lines = {
+        line.strip()
+        for line in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert "data/" in lines
+    assert "shared/" not in lines
+    assert "neo4j/" not in lines
+    assert "bifrost/config.json" not in lines
+    assert "dashboard/config.json" not in lines
+    assert "searxng/settings.yml" not in lines

@@ -1,9 +1,9 @@
 # Codebase Map — MyHub (`localai`)
 
-Evidence-based, token-economical map of **MyHub (`localai`)**: a Docker Compose self-hosted AI stack with Python CLI orchestrators, a private authenticated control API, and a static dashboard.
+Evidence-based, token-economical map of **MyHub (`localai`)**: a Docker Compose self-hosted AI stack with Python CLI orchestrators, a private authenticated control API, and a pure static dashboard organized into a 3-bucket layout (`config/`, `data/`, `dashboard/`).
 
 - **Last updated**: `2026-12-31`
-- **Based on commit**: `d514abe` (+ security hardening, pinned image versions, `bifrost/config.base.json`, `dashboard/config.json`, `STACK_CONTROL_TOKEN`, English docs & update/replication guides)
+- **Based on commit**: `495d3f1` (+ 3-bucket directory reorganization into `config/` and unified `data/` via `DATA_DIR`, Neo4j named volumes `neo4j_data`/`neo4j_logs`, Caddy `/srv/runtime/dashboard`, untracked runtime configs, and future container storage layout)
 - **Archetypes**: Infrastructure as Code (Docker Compose) · CLI tools (`start_services.py`, `manage_services.py`) · Private HTTP API (`stack-control`) · Static Frontend (`dashboard/`)
 
 ## Start here
@@ -11,25 +11,25 @@ Evidence-based, token-economical map of **MyHub (`localai`)**: a Docker Compose 
 - [TL;DR](./01-tldr.md) — Overview, archetypes, stores, models, and top 5 facts.
 - [System Architecture](./02-system-architecture.md) — Five-tier Mermaid map, private vs. public modes, resource limits, healthchecks.
 - [The Spine](./05-the-spine.md) — Core files that govern the stack.
-- [Folders & Volumes Inventory](../folders-and-volumes.md) — Read-only inventory of host bind mounts, Docker named volumes, and Supabase DB schemas (English).
+- [Folders & Volumes Inventory](../folders-and-volumes.md) — 3-bucket tree, host bind mounts, Docker named volumes, Supabase schemas & future container storage guide.
 - [Setup, Updates & Replication Tutorial](../setup-tutorial.md) — Step-by-step setup, safe upgrades, and clean rebuild playbooks.
 - [Recommended Reading Order](./06-recommended-reading-order.md) — Fast onboarding sequence.
 
 ## Architecture
 
 - [System Architecture](./02-system-architecture.md)
-- [Dependency Graph](./03-dependency-graph.md) — Directory-grouped config, script, generated runtime files, and unwired archive links.
+- [Dependency Graph](./03-dependency-graph.md) — Directory-grouped `config/`, `data/`, `dashboard/`, scripts, and unwired `archive/` links.
 
 ## Data Flows
 
-- [Flow 1 — Stack Bootstrap](./04-data-flows/stack-bootstrap.md) — `start_services.py` preflight, `STACK_CONTROL_TOKEN`, Supabase sparse-clone & scoped LF `.env`, Bifrost/Dashboard/SearXNG generation, single-pass Compose start with `--remove-orphans`.
-- [Flow 2 — Bifrost AI Gateway & OTel](./04-data-flows/bifrost-gateway.md) — `bifrost/config.base.json` → gitignored `bifrost/config.json`, SQLite stores, Ollama routing, optional Langfuse v4 OTel.
-- [Flow 3 — Optional Services Control](./04-data-flows/optional-services-control.md) — `manage_services.py` CLI, 7 optional groups, authenticated `stack-control` API (`X-Control-Token`, CSRF, `Host`), cross-process file lock & read-only `/status` + `/metrics`.
-- [Flow 4 — Dashboard Loading & Probes](./04-data-flows/dashboard-loading.md) — Unified single-card-per-service `dashboard/`, generated `/config.json`, live polling with backoff, `X-MyHub-Control` header & light/dark theme.
-- [Flow 5 — Caddy Ingress & Routing](./04-data-flows/caddy-ingress-and-routing.md) — `Caddyfile`, `(security_headers)` snippet, private token-injecting control addon, public port resets (no `/state/*` route).
+- [Flow 1 — Stack Bootstrap](./04-data-flows/stack-bootstrap.md) — `start_services.py` preflight, `STACK_CONTROL_TOKEN`, `resolve_data_dir()` / `ensure_data_directories()`, Supabase sparse-clone & scoped LF `.env`, `config/` → `data/runtime/` generation, single-pass Compose start.
+- [Flow 2 — Bifrost AI Gateway & OTel](./04-data-flows/bifrost-gateway.md) — `config/bifrost/config.base.json` → `data/runtime/bifrost/config.json`, SQLite stores, Ollama routing, optional Langfuse v4 OTel.
+- [Flow 3 — Optional Services Control](./04-data-flows/optional-services-control.md) — `manage_services.py` CLI (`DATA_DIR`-aware default state path), 7 optional groups, authenticated `stack-control` API, atomic `data/state/services-state.json`.
+- [Flow 4 — Dashboard Loading & Probes](./04-data-flows/dashboard-loading.md) — Pure static `dashboard/`, `/config.json` served from `data/runtime/dashboard/`, live polling with backoff, `X-MyHub-Control` header & light/dark theme.
+- [Flow 5 — Caddy Ingress & Routing](./04-data-flows/caddy-ingress-and-routing.md) — `config/caddy/Caddyfile`, `(security_headers)` snippet, private token-injecting addon, `/srv/runtime/dashboard` config route (no `/state/*` mount or route).
 
 ## Understanding
 
-- [Key Concepts](./08-key-concepts.md) — Data stores, models, pinned image versions, immutable secrets, Langfuse v4 RAM ceiling, security boundaries, sample request.
+- [Key Concepts](./08-key-concepts.md) — 3-bucket layout, WSL2 storage rules, data stores, models, pinned image versions, immutable secrets, Langfuse v4 RAM ceiling, security boundaries, sample request.
 - [Potentially AI-Assisted Code](./07-potentially-ai-assisted-code.md) — Review candidates.
 - [Open Questions & Map Edges](./09-open-questions.md) — Unknowns, developer questions, and unexplored areas.

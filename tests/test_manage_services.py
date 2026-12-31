@@ -727,3 +727,33 @@ def test_wait_for_stage_healthy_fails_fast_on_unhealthy_and_exit(tmp_path: Path)
     )
     with pytest.raises(manage_services.ControlError, match="exited"):
         controller_exited._wait_for_stage_healthy(("langfuse-postgres",))
+
+
+def test_resolve_default_state_file_respects_data_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_resolve_default_state_file must follow DATA_DIR from env or .env with ./data default."""
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    assert (
+        manage_services._resolve_default_state_file(tmp_path)
+        == (tmp_path / "data" / "state" / "services-state.json").resolve()
+    )
+
+    (tmp_path / ".env").write_text("DATA_DIR=./custom # note\n", encoding="utf-8")
+    assert (
+        manage_services._resolve_default_state_file(tmp_path)
+        == (tmp_path / "custom" / "state" / "services-state.json").resolve()
+    )
+
+    external = (tmp_path / "ext-data").resolve()
+    monkeypatch.setenv("DATA_DIR", str(external))
+    assert (
+        manage_services._resolve_default_state_file(tmp_path)
+        == external / "state" / "services-state.json"
+    )
+
+    for tilde_value in ("~", "~/myhub", "~\\myhub"):
+        monkeypatch.setenv("DATA_DIR", tilde_value)
+        with pytest.raises(ValueError, match="tilde"):
+            manage_services._resolve_default_state_file(tmp_path)
