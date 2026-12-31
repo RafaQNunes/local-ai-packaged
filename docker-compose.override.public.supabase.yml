@@ -1,6 +1,0 @@
-services:
-  api-gw:
-    ports: !reset null
-
-  supavisor:
-    ports: !reset null

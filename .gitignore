@@ -24,8 +24,12 @@ searxng/settings.yml
 searxng/uwsgi*
 
 # Bifrost files
+bifrost/config.json
 bifrost/datasheet.json
 bifrost/model-parameters.json
+
+# Generated Dashboard config
+dashboard/config.json
 
 # Supabase repository files
 supabase/

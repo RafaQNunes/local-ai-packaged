@@ -10,6 +10,7 @@ Docker Compose (`-p localai`) self-hosted AI stack: **Supabase** (`./supabase/do
 ## Commands
 
 ```bash
+python start_services.py --init-env                                      # Create .env with 25 secrets + paired JWTs
 python start_services.py --check                                         # Read-only preflight (uses .env STACK_PROFILE)
 python start_services.py                                                 # Start (reads STACK_PROFILE; prompts if empty/mismatch)
 python start_services.py --profile gpu-nvidia --environment public       # Caddy :80/:443 only
@@ -19,8 +20,8 @@ python start_services.py --apply-langfuse [--dry-run]                    # Valid
 python manage_services.py status                                         # Optional groups status + JSON snapshot
 python manage_services.py metrics [--json]                               # Read-only live status, CPU/RAM, detected profile, Ollama VRAM
 python manage_services.py stop|start <group|all>                         # Toggle neo4j|langflow|qdrant|langfuse|open-webui|n8n|supabase-extras|all
-python manage_services.py sync --apply-desired                           # Reconcile Docker to dashboard/state/services-state.json
-docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down
+python manage_services.py sync --apply-desired [--dry-run]               # Reconcile Docker to dashboard/state/services-state.json
+docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down --remove-orphans
 ```
 
 - Always use `start_services.py` on first boot (clones `./supabase/`). Manual `docker compose` requires `-f docker-compose.override.private.yml` or `-f docker-compose.override.public.yml`.
@@ -36,18 +37,19 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 | `open-webui` | `http://open-webui:8080` | `127.0.0.1:8080` |
 | `n8n` | `http://n8n:5678` | `127.0.0.1:5678` |
 | `langflow` | `http://langflow:7860` | `127.0.0.1:7860` |
-| `kong` (Supabase) | `http://kong:8000` | `0.0.0.0:8000` / `8443` |
+| `kong` / `api-gw` (Supabase Envoy alias) | `http://kong:8000` | `127.0.0.1:8000` (`8443` only with Kong override) |
 | `searxng` | `http://searxng:8080` | `127.0.0.1:8081` |
 | `langfuse-web` / `worker` | `http://langfuse-web:3000` / `:3030` | `127.0.0.1:3000` / `:3030` |
 | `neo4j` | `neo4j:7474` / `7687` | `127.0.0.1:7474` / `7473` / `7687` |
 | `qdrant` | `http://qdrant:6333` | `127.0.0.1:6333` / `6334` |
-| `db` (Supabase) / `postgres` (Langfuse) | `db:5432` / `postgres:5432` | `0.0.0.0:6543,5432` / `127.0.0.1:5433` |
+| `db` (Supabase) / `postgres` (Langfuse) | `db:5432` / `postgres:5432` | `127.0.0.1:6543,5432` / `127.0.0.1:5433` |
 | `clickhouse` / `minio` / `redis` | `clickhouse:8123` / `minio:9000` / `redis:6379` | `127.0.0.1:8123,9000,9009` / `:9010,9011` / `:6379` |
 
 ## Models & AI Gateway
 
 - **Default Ollama models** (`.env.example`, `docker-compose.yml`): `DEFAULT_CHAT_MODEL=gemma4:e2b`, `DEFAULT_EMBEDDING_MODEL=bge-m3`. Pulled by `ollama-pull-llama-*` and set as defaults on `open-webui` (direct `OLLAMA_BASE_URL`).
-- **Bifrost** (`maximhq/bifrost:latest`, `512M` RAM / `GOMEMLIMIT=450MiB`): stores config & logs in SQLite (`bifrost_data:/app/data/config.db`, `logs.db`). `bifrost/config.json` (`:ro`) pre-wires Ollama (`*`) and an opt-in Langfuse v4 OTel plugin (`enabled: false`, raw `BIFROST_LANGFUSE_PUBLIC_KEY` + `BIFROST_LANGFUSE_SECRET_KEY` wired to `Bearer` + `langfuse-project-id` via `start_services.py --apply-langfuse`).
+- **Bifrost** (`maximhq/bifrost:${BIFROST_VERSION:-v2.9.2}`, `512M` RAM / `GOMEMLIMIT=450MiB`): stores config & logs in SQLite (`bifrost_data:/app/data/config.db`, `logs.db`). Tracked template `bifrost/config.base.json` (`otel.enabled: false`) generates gitignored runtime `bifrost/config.json` (`:ro`), pre-wiring Ollama (`*`) and opt-in Langfuse v4 OTel (`BIFROST_LANGFUSE_PUBLIC_KEY` + `BIFROST_LANGFUSE_SECRET_KEY` wired to `Bearer` + `langfuse-project-id` via `start_services.py --apply-langfuse`).
+- **Pinned image versions**: `N8N_VERSION`, `NEO4J_VERSION`, `QDRANT_VERSION`, `BIFROST_VERSION`, `LANGFLOW_VERSION`, and `DOCKER_SOCKET_PROXY_VERSION` default to pinned versions in `docker-compose*.yml` and can be overridden in `.env`.
 
 ## Critical Guardrails
 
@@ -55,7 +57,9 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 - **Immutable Secrets**: Never rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`/`SECRET_KEY_BASE`, or `BIFROST_ENCRYPTION_KEY` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD`.
 - **Profile Source of Truth**: `STACK_PROFILE` in `.env` (left empty in `.env.example`). Passing `--profile` when `.env` is empty saves it automatically; omitting both prompts interactively; passing a conflicting `--profile` asks confirmation and cancels if declined (exit 1). Caddy exposes `stack_profile` in `/config.json`; `stack-control` reports `detected_profile` from Ollama's service label in `GET /api/control/metrics`.
 - **Shared Redis & Core Exclusions**: `redis` (`valkey:8-alpine`) serves Langfuse and SearXNG (DB `/0`) with empty auth (`REDIS_AUTH`). Update `REDIS_AUTH` and `searxng/settings-base.yml` together if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `supabase-db`, `supabase-pooler`, `supabase-envoy`, `supabase-rest`, `supabase-auth`, `bifrost`, `stack-control`, and `docker-socket-proxy`.
-- **Private-Only Control Plane**: `docker-socket-proxy` and `stack-control` exist strictly in `docker-compose.override.private.yml` on internal network `control-internal`, mounting `caddy-addon/private-control.caddy` only in private mode. Keep `bifrost` off `control-internal`. `GET /api/control/metrics` is read-only (cached 15s, never writes `services-state.json`).
+- **Private-Only Control Plane**: `docker-socket-proxy` (pinned `${DOCKER_SOCKET_PROXY_VERSION:-lts}`) and non-root `stack-control` exist strictly in `docker-compose.override.private.yml` on internal network `control-internal`, mounting `caddy-addon/private-control.caddy` only in private mode. Keep `bifrost` off `control-internal`. `stack-control` enforces `X-Control-Token` (`STACK_CONTROL_TOKEN`, auto-generated on boot if missing), `Host`/`Origin` allowlist, and `X-MyHub-Control: 1` on `POST`. Both `GET /api/control/metrics` and `GET /api/control/status` are read-only (cached 15s, never write `services-state.json`). Caddy does **not** serve `/state/*`.
+- **Safe Base Defaults**: `NODES_EXCLUDE=[]` (`n8n`) and `LANGFLOW_AUTO_LOGIN=true` live strictly in `docker-compose.override.private.yml`. Base `docker-compose.yml` uses `LANGFLOW_AUTO_LOGIN=false` and `${VAR:?...}` secret guards.
+- **Generated Runtime Files (gitignored)**: `start_services.py` generates `bifrost/config.json` (from `bifrost/config.base.json`), `dashboard/config.json` (escaped JSON, redacted in public mode), `searxng/settings.yml`, and `supabase/docker/.env` (LF line endings, `0600` on POSIX). Never modify `supabase/docker/.env` directly.
 - **Docs & Review**: Keep [`docs/folders-and-volumes.md`](docs/folders-and-volumes.md) updated whenever bind mounts, named volumes, or primary database schemas change (reviewed alongside `docs/codebase-map/`).
 - **Container DNS & Naming**: Inside containers, use internal DNS names (never `localhost`). Do not rename services (`Caddyfile`, `searxng/settings-base.yml`, `start_services.py`, `manage_services.py`, and `dashboard/app.js` depend on them).
 - **Ollama GPU**: Never set `CUDA_VISIBLE_DEVICES=""` (hides all GPUs); leave unset or pass indices.

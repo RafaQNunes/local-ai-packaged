@@ -1,0 +1,51 @@
+{
+  "$schema": "https://www.getbifrost.ai/schema",
+  "config_store": {
+    "enabled": true,
+    "type": "sqlite",
+    "config": {
+      "path": "/app/data/config.db"
+    }
+  },
+  "logs_store": {
+    "enabled": true,
+    "type": "sqlite",
+    "config": {
+      "path": "/app/data/logs.db"
+    }
+  },
+  "providers": {
+    "ollama": {
+      "network_config": {
+        "base_url": "http://ollama:11434",
+        "allow_private_network": true
+      },
+      "keys": [
+        {
+          "name": "local-ollama",
+          "value": "",
+          "models": ["*"],
+          "weight": 1.0
+        }
+      ]
+    }
+  },
+  "plugins": [
+    {
+      "name": "otel",
+      "enabled": false,
+      "config": {
+        "service_name": "bifrost-gateway",
+        "collector_url": "http://langfuse-web:3000/api/public/otel/v1/traces",
+        "traces_enabled": true,
+        "trace_type": "genai_extension",
+        "protocol": "http",
+        "headers": {
+          "Authorization": "env.BIFROST_LANGFUSE_BEARER",
+          "langfuse-project-id": "env.BIFROST_LANGFUSE_PUBLIC_KEY",
+          "x-langfuse-ingestion-version": "4"
+        }
+      }
+    }
+  ]
+}

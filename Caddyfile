@@ -3,19 +3,25 @@
     email {$LETSENCRYPT_EMAIL}
 }
 
+(security_headers) {
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        X-Frame-Options "SAMEORIGIN"
+        -Server
+    }
+}
+
 # Dashboard (initial landing page)
 {$DASHBOARD_HOSTNAME} {
+    import security_headers
     handle /config.json {
         header Content-Type "application/json; charset=utf-8"
-        header Cache-Control "no-store"
-        respond `{"dashboard":"{$DASHBOARD_HOSTNAME}","n8n":"{$N8N_HOSTNAME}","webui":"{$WEBUI_HOSTNAME}","langflow":"{$LANGFLOW_HOSTNAME}","langfuse":"{$LANGFUSE_HOSTNAME}","supabase":"{$SUPABASE_HOSTNAME}","neo4j":"{$NEO4J_HOSTNAME}","ollama":"{$OLLAMA_HOSTNAME}","searxng":"{$SEARXNG_HOSTNAME}","bifrost":"{$BIFROST_HOSTNAME}","stack_profile":"{$STACK_PROFILE}"}` 200
-    }
-    import /etc/caddy/addons/dashboard-api/*.conf
-    handle /state/* {
         header Cache-Control "no-store"
         root * /srv/dashboard
         file_server
     }
+    import /etc/caddy/addons/dashboard-api/*.conf
     handle {
         root * /srv/dashboard
         file_server
@@ -24,6 +30,7 @@
 
 # N8N
 {$N8N_HOSTNAME} {
+    import security_headers
     # For domains, Caddy will automatically use Let's Encrypt
     # For localhost/port addresses, HTTPS won't be enabled
     reverse_proxy n8n:5678
@@ -31,37 +38,44 @@
 
 # Open WebUI
 {$WEBUI_HOSTNAME} {
+    import security_headers
     reverse_proxy open-webui:8080
 }
 
 # Langflow
 {$LANGFLOW_HOSTNAME} {
+    import security_headers
     reverse_proxy langflow:7860
 }
 
 # Langfuse
 {$LANGFUSE_HOSTNAME} {
+    import security_headers
     reverse_proxy langfuse-web:3000
 }
 
 # # Ollama API
 # {$OLLAMA_HOSTNAME} {
+#     import security_headers
 #     reverse_proxy ollama:11434
 # }
 
 # # Bifrost AI Gateway (Web UI + OpenAI-compatible API)
 # # Uncomment only when BIFROST_HOSTNAME is set and dashboard auth is enabled in Bifrost Security settings.
 # {$BIFROST_HOSTNAME} {
+#     import security_headers
 #     reverse_proxy bifrost:4000
 # }
 
-# Supabase
+# Supabase (Envoy API gateway alias: kong)
 {$SUPABASE_HOSTNAME} {
+    import security_headers
     reverse_proxy kong:8000
 }
 
 # Neo4j
 {$NEO4J_HOSTNAME} {
+    import security_headers
     reverse_proxy neo4j:7474
 }
 
@@ -117,7 +131,7 @@ import /etc/caddy/addons/*.conf
 #         header @static Cache-Control "max-age=31536000, public, immutable"
 #     }
     
-#     # SearXNG (uWSGI)
+#     # SearXNG (Granian)
 #     reverse_proxy searxng:8080 {
 #         header_up X-Forwarded-Port {http.request.port}
 #         header_up X-Real-IP {http.request.remote.host}

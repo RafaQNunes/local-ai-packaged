@@ -503,6 +503,12 @@ def test_metrics_computation_cache_ollama_offline_and_no_state_write(
     assert second["cached"] is True
     assert backend.events.count("collect_metrics") == 1
 
+    # Immediate force_refresh is coalesced behind MIN_FORCE_REFRESH_INTERVAL_SECONDS.
+    coalesced = controller.get_metrics(force_refresh=True)
+    assert coalesced["cached"] is True
+    assert backend.events.count("collect_metrics") == 1
+
+    controller._metrics_cached_at -= manage_services.MIN_FORCE_REFRESH_INTERVAL_SECONDS + 0.1
     refreshed = controller.get_metrics(force_refresh=True)
     assert refreshed["cached"] is False
     assert backend.events.count("collect_metrics") == 2
@@ -586,8 +592,138 @@ def test_metrics_http_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         resp3 = conn.getresponse()
         body3 = json.loads(resp3.read().decode("utf-8"))
         assert resp3.status == 200
-        assert body3["cached"] is False
+        # Force refresh is coalesced behind MIN_FORCE_REFRESH_INTERVAL_SECONDS.
+        assert body3["cached"] is True
         conn.close()
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_api_auth_csrf_and_host_guards(tmp_path: Path) -> None:
+    """API handler must enforce X-Control-Token, Host allowlist, and X-MyHub-Control on POST."""
+    backend = FakeDockerBackend(_default_containers(running=True))
+    state_file = tmp_path / "services-state.json"
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+    handler = manage_services.make_api_handler(
+        controller,
+        auth_token="secret-token-value",
+        allowed_hosts={"localhost", "127.0.0.1"},
+        require_csrf_header=True,
+    )
+    server = manage_services.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        # Missing token -> 401
+        conn.request("GET", "/api/control/status")
+        assert conn.getresponse().status == 401
+        conn.close()
+
+        # Wrong Host -> 403 (DNS rebinding guard)
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "GET",
+            "/api/control/status",
+            headers={"X-Control-Token": "secret-token-value", "Host": "evil.example:8090"},
+        )
+        assert conn.getresponse().status == 403
+        conn.close()
+
+        # Valid read-only GET -> 200 and does NOT create state file
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "GET",
+            "/api/control/status",
+            headers={"X-Control-Token": "secret-token-value"},
+        )
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 200
+        assert not state_file.exists()
+        conn.close()
+
+        # POST without CSRF header -> 403
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/control/groups/qdrant/stop",
+            headers={"X-Control-Token": "secret-token-value"},
+        )
+        assert conn.getresponse().status == 403
+        conn.close()
+
+        # POST with token + CSRF header -> 200
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/control/groups/qdrant/stop",
+            headers={"X-Control-Token": "secret-token-value", "X-MyHub-Control": "1"},
+        )
+        resp_ok = conn.getresponse()
+        resp_ok.read()
+        assert resp_ok.status == 200
+        assert state_file.exists()
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_corrupt_state_skips_reconcile_and_strict_bool_parsing(tmp_path: Path) -> None:
+    """Corrupt state files must back up and skip reconcile; string 'false' must not become True."""
+    state_file = tmp_path / "services-state.json"
+    state_file.write_text("{not-valid-json", encoding="utf-8")
+
+    backend = FakeDockerBackend(_default_containers(running=False))
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+    assert manage_services.reconcile_on_startup(controller, max_attempts=1) is False
+    backups = list(tmp_path.glob("services-state.json.corrupt.*"))
+    assert len(backups) == 1
+    assert not any(ev.startswith("start:") for ev in backend.events)
+
+    normalized = manage_services._normalize_desired({"neo4j": "false", "qdrant": False})
+    assert normalized["neo4j"] is True  # invalid string ignored -> default True
+    assert normalized["qdrant"] is False
+
+
+def test_sync_apply_desired_dry_run_inspects_real_state(tmp_path: Path) -> None:
+    """sync --apply-desired --dry-run must report only drifting containers."""
+    state_file = tmp_path / "services-state.json"
+    state_file.write_text(json.dumps({"desired": {"qdrant": False}}), encoding="utf-8")
+    containers = _default_containers(running=True)
+    backend = FakeDockerBackend(containers)
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+
+    plan = controller.sync(apply_desired=True, updated_by="cli", dry_run=True)
+    assert plan["dry_run"] is True
+    assert "stop qdrant" in plan["planned_actions"]
+    assert "already running localai-neo4j-1" in plan["planned_actions"]
+    assert not any(ev.startswith(("start:", "stop:")) for ev in backend.events)
+
+
+def test_wait_for_stage_healthy_fails_fast_on_unhealthy_and_exit(tmp_path: Path) -> None:
+    """_wait_for_stage_healthy must abort immediately on unhealthy or exited containers."""
+    containers = _default_containers(running=True)
+    containers["langfuse-postgres"] = _make_inspect(running=True, health="unhealthy")
+    controller = manage_services.ServiceController(
+        backend=FakeDockerBackend(containers),
+        state_path=tmp_path / "services-state.json",
+        health_timeout_seconds=30,
+        health_poll_seconds=0.05,
+    )
+    with pytest.raises(manage_services.ControlError, match="unhealthy"):
+        controller._wait_for_stage_healthy(("langfuse-postgres",))
+
+    containers_exited = _default_containers(running=True)
+    containers_exited["langfuse-postgres"] = _make_inspect(running=False, health="starting")
+    controller_exited = manage_services.ServiceController(
+        backend=FakeDockerBackend(containers_exited),
+        state_path=tmp_path / "services-state.json",
+        health_timeout_seconds=30,
+        health_poll_seconds=0.05,
+    )
+    with pytest.raises(manage_services.ControlError, match="exited"):
+        controller_exited._wait_for_stage_healthy(("langfuse-postgres",))

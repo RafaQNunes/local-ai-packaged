@@ -279,6 +279,8 @@
     refreshInterval: loadSavedInterval(),
     refreshLeft: 0,
     lastRefreshAt: null,
+    metricsFailed: false,
+    metricsBackoff: 0,
   };
 
   let toastTimer = null;
@@ -306,7 +308,7 @@
         value:
           "docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile " +
           activeProfile +
-          " down",
+          " down --remove-orphans",
       },
     ];
   }
@@ -490,6 +492,7 @@
   function getStatusLabel(statusKey) {
     switch (statusKey) {
       case "online":
+        return "Reachable";
       case "running":
         return "Running";
       case "stopped":
@@ -539,11 +542,15 @@
     clock.hidden = false;
     const lastText = state.lastRefreshAt ? formatShortTimestamp(state.lastRefreshAt) : "—";
     if (state.refreshInterval === 0) {
-      clock.textContent = "auto-refresh off · last " + lastText;
+      clock.textContent =
+        (state.metricsFailed ? "stale · " : "") + "auto-refresh off · last " + lastText;
     } else if (document.hidden) {
-      clock.textContent = "paused (tab hidden) · last " + lastText;
+      clock.textContent =
+        (state.metricsFailed ? "stale · " : "") + "paused (tab hidden) · last " + lastText;
     } else {
-      clock.textContent = "next in " + state.refreshLeft + "s · last " + lastText;
+      const remaining = Math.max(0, state.refreshLeft);
+      const prefix = state.metricsFailed ? "stale · retry in " : "next in ";
+      clock.textContent = prefix + remaining + "s · last " + lastText;
     }
   }
 
@@ -633,7 +640,7 @@
       stopAllBtn.disabled = state.controlBusy;
       syncBtn.disabled = state.controlBusy;
       toolbarHint.textContent =
-        "· 7 controllable · protected core: db, pooler, envoy, rest, auth, redis, bifrost, caddy";
+        "· 7 controllable · protected core: db, pooler, envoy, rest, auth, redis, bifrost, caddy, stack-control, docker-socket-proxy";
     } else {
       syncBadge.hidden = true;
       toolbarHint.textContent =
@@ -746,6 +753,12 @@
 
   function renderServices() {
     const container = document.getElementById("services-container");
+    const focusedToggleGroup =
+      document.activeElement &&
+      container.contains(document.activeElement) &&
+      document.activeElement.dataset
+        ? document.activeElement.dataset.toggleGroup || null
+        : null;
     container.innerHTML = "";
     const query = state.filter.trim().toLowerCase();
     const showLocalControl = state.controlAvailable && state.mode === "local";
@@ -976,6 +989,10 @@
           toggleBtn.className = "ctrl-btn " + (shouldStart ? "ctrl-btn-start" : "ctrl-btn-stop");
           toggleBtn.disabled = state.controlBusy;
           toggleBtn.dataset.toggleGroup = service.controlGroup;
+          toggleBtn.setAttribute(
+            "aria-label",
+            (shouldStart ? "Start " : "Stop ") + service.name
+          );
           toggleBtn.textContent = isBusyTarget ? "Working…" : shouldStart ? "Start" : "Stop";
           toggleBtn.addEventListener("click", () =>
             runControlAction(
@@ -1008,6 +1025,15 @@
       empty.className = "empty-state";
       empty.textContent = 'No services match "' + state.filter + '".';
       container.appendChild(empty);
+    }
+
+    if (focusedToggleGroup) {
+      const nextBtn = container.querySelector(
+        '[data-toggle-group="' + focusedToggleGroup + '"]'
+      );
+      if (nextBtn && !nextBtn.disabled) {
+        nextBtn.focus();
+      }
     }
   }
 
@@ -1103,12 +1129,16 @@
   }
 
   async function loadMetrics({ forceRefresh = false } = {}) {
-    if (window.location.protocol === "file:" || metricsInFlight) {
+    if (window.location.protocol === "file:") {
       return false;
+    }
+    if (metricsInFlight) {
+      return "skipped";
     }
     metricsInFlight = true;
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 15000);
+    let succeeded = false;
     try {
       const endpoint = forceRefresh ? "/api/control/metrics?refresh=1" : "/api/control/metrics";
       const response = await fetch(endpoint, {
@@ -1123,7 +1153,10 @@
         state.controlAvailable = true;
         state.metrics = data;
         state.lastRefreshAt = new Date();
+        state.metricsFailed = false;
+        state.metricsBackoff = 0;
         state.refreshLeft = state.refreshInterval;
+        succeeded = true;
         return true;
       }
       return false;
@@ -1132,6 +1165,14 @@
     } finally {
       window.clearTimeout(timer);
       metricsInFlight = false;
+      if (!succeeded) {
+        state.metricsFailed = true;
+        const base = state.refreshInterval > 0 ? state.refreshInterval : DEFAULT_REFRESH_SECONDS;
+        state.metricsBackoff = state.metricsBackoff
+          ? Math.min(60, state.metricsBackoff * 2)
+          : Math.min(60, Math.max(5, base));
+        state.refreshLeft = state.metricsBackoff;
+      }
     }
   }
 
@@ -1179,15 +1220,17 @@
 
     if (state.mode === "local" && state.controlAvailable) {
       summary.textContent = "Refreshing live metrics…";
-      const ok = await loadMetrics({ forceRefresh: true });
-      if (ok && state.metrics && state.metrics.totals) {
+      const result = await loadMetrics({ forceRefresh: true });
+      if (result === true && state.metrics && state.metrics.totals) {
         summary.textContent =
           state.metrics.totals.running +
           " / " +
           state.metrics.totals.total +
           " containers running (live metrics).";
+      } else if (result === "skipped") {
+        summary.textContent = "Refresh already in progress…";
       } else {
-        summary.textContent = "Metrics refresh failed.";
+        summary.textContent = "Metrics refresh failed (retrying automatically).";
       }
       renderReferenceList("commands-list", buildQuickCommands());
       updateHeaderState();
@@ -1251,12 +1294,14 @@
     updateHeaderState();
     renderServices();
 
+    const timeoutMs = busyTarget === "all" ? 300000 : 120000;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 120000);
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(endpoint, {
         method: "POST",
         cache: "no-store",
+        headers: { "X-MyHub-Control": "1" },
         signal: controller.signal,
       });
       const data = await response.json().catch(() => ({}));
@@ -1294,7 +1339,8 @@
         state.controlAvailable &&
         state.refreshInterval > 0 &&
         !document.hidden &&
-        !state.controlBusy
+        !state.controlBusy &&
+        !state.checking
       ) {
         state.refreshLeft -= 1;
         if (state.refreshLeft <= 0) {
@@ -1378,7 +1424,8 @@
         state.mode === "local" &&
         state.controlAvailable &&
         state.refreshInterval > 0 &&
-        !state.controlBusy
+        !state.controlBusy &&
+        !state.checking
       ) {
         await loadMetrics({ forceRefresh: false });
         updateHeaderState();
@@ -1394,7 +1441,7 @@
 
     if (state.mode === "local") {
       const ok = await loadMetrics({ forceRefresh: false });
-      if (!ok) {
+      if (ok !== true) {
         await loadOptionalControlStatus();
       }
       if (state.metrics && state.metrics.totals) {

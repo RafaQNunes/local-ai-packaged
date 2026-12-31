@@ -1,11 +1,10 @@
-
-
 """Configuration integrity and bootstrap validation tests for MyHub (localai)."""
 
 from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 import xml.etree.ElementTree as ET
@@ -43,16 +42,13 @@ def _valid_env_text(**overrides: str) -> str:
 
 
 def test_public_overrides_reset_api_gw_and_supavisor_only() -> None:
-    """Public overrides must reset Envoy (api-gw) and Supavisor without stale services."""
-    for filename in (
-        "docker-compose.override.public.yml",
-        "docker-compose.override.public.supabase.yml",
-    ):
-        text = (REPO_ROOT / filename).read_text(encoding="utf-8")
-        assert "analytics:" not in text
-        assert "kong:" not in text
-        assert "api-gw:\n    ports: !reset null" in text.replace("\r\n", "\n")
-        assert "supavisor:\n    ports: !reset null" in text.replace("\r\n", "\n")
+    """Public override must reset Envoy (api-gw) and Supavisor without stale services."""
+    text = (REPO_ROOT / "docker-compose.override.public.yml").read_text(encoding="utf-8")
+    assert "analytics:" not in text
+    assert "kong:" not in text
+    assert "api-gw:\n    ports: !reset null" in text.replace("\r\n", "\n")
+    assert "supavisor:\n    ports: !reset null" in text.replace("\r\n", "\n")
+    assert not (REPO_ROOT / "docker-compose.override.public.supabase.yml").exists()
 
 
 def test_private_override_binds_all_ports_to_loopback() -> None:
@@ -80,10 +76,19 @@ def test_docker_compose_invariants() -> None:
         "n8n:\n    <<: *service-n8n\n    container_name: n8n\n    restart: unless-stopped\n    depends_on:\n      db:\n        condition: service_healthy"
         in text
     )
-    assert (
-        "container_name: open-webui\n    depends_on:\n      bifrost:\n        condition: service_healthy"
-        in text
-    )
+    assert "NODES_EXCLUDE=[]" not in text
+    assert "LANGFLOW_AUTO_LOGIN=${LANGFLOW_AUTO_LOGIN:-false}" in text
+    assert "open-webui:\n    image: ghcr.io/open-webui/open-webui:main" in text
+    assert "depends_on:\n      bifrost:" not in text
+    assert "./bifrost:/app/bifrost:ro" not in text
+    assert "neo4j/your_password" not in text
+    assert "restart: always" not in text
+    assert "--maxmemory 192mb --maxmemory-policy noeviction" in text
+    assert "N8N_VERSION:-" in text
+    assert "NEO4J_VERSION:-" in text
+    assert "QDRANT_VERSION:-" in text
+    assert "BIFROST_VERSION:-" in text
+    assert "LANGFLOW_VERSION:-" in text
     assert "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}" not in text
     assert "    - CUDA_VISIBLE_DEVICES\n" in text
     assert "host.docker.internal,ollama,bifrost" in text
@@ -103,8 +108,8 @@ def test_docker_compose_invariants() -> None:
 
 
 def test_bifrost_config_json_structure() -> None:
-    """Bifrost config.json must keep SQLite stores, Ollama wiring, and Langfuse v4 OTel headers."""
-    data = json.loads((REPO_ROOT / "bifrost" / "config.json").read_text(encoding="utf-8"))
+    """Tracked Bifrost config.base.json must disable OTel by default and keep SQLite/Ollama wiring."""
+    data = json.loads((REPO_ROOT / "bifrost" / "config.base.json").read_text(encoding="utf-8"))
     assert data["config_store"]["enabled"] is True
     assert data["config_store"]["type"] == "sqlite"
     assert data["logs_store"]["enabled"] is True
@@ -116,6 +121,7 @@ def test_bifrost_config_json_structure() -> None:
 
     otel_plugins = [plugin for plugin in data["plugins"] if plugin.get("name") == "otel"]
     assert len(otel_plugins) == 1
+    assert otel_plugins[0]["enabled"] is False
     otel_config = otel_plugins[0]["config"]
     assert otel_config["collector_url"] == "http://langfuse-web:3000/api/public/otel/v1/traces"
     assert otel_config["protocol"] == "http"
@@ -562,6 +568,7 @@ def test_docker_compose_config_private_and_public_resolve() -> None:
     if probe.returncode != 0:
         pytest.skip("Docker Compose CLI unavailable.")
 
+    compose_env = {**os.environ, "STACK_CONTROL_TOKEN": "test-stack-control-token"}
     private_res = subprocess.run(
         [
             *compose_cmd,
@@ -578,6 +585,7 @@ def test_docker_compose_config_private_and_public_resolve() -> None:
             "json",
         ],
         cwd=REPO_ROOT,
+        env=compose_env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -636,9 +644,10 @@ def test_init_env_file_generates_valid_env_without_leaking_secrets(
     populated = start_services.init_env_file(template_path=template, output_path=output)
     stdout = capsys.readouterr().out
 
-    assert len(populated) == 24
+    assert len(populated) == 25
     assert output.exists()
     parsed = start_services.parse_env_file(output)
+    assert len(parsed["STACK_CONTROL_TOKEN"]) == 64
 
     # Confirm no generated secret value is printed to stdout.
     for key in populated:
@@ -759,9 +768,22 @@ def test_profile_and_metrics_config_invariants() -> None:
         .replace("\r\n", "\n")
     )
     assert "OLLAMA_URL=http://ollama:11434" in private_override
+    assert "STACK_CONTROL_TOKEN=${STACK_CONTROL_TOKEN:?" in private_override
+    assert "NODES_EXCLUDE=[]" in private_override
+    assert "LANGFLOW_AUTO_LOGIN=${LANGFLOW_AUTO_LOGIN:-true}" in private_override
+    assert "DOCKER_SOCKET_PROXY_VERSION:-lts" in private_override
+
+    control_addon = (REPO_ROOT / "caddy-addon" / "private-control.caddy").read_text(
+        encoding="utf-8"
+    )
+    assert "header_up X-Control-Token {$STACK_CONTROL_TOKEN}" in control_addon
 
     caddyfile = (REPO_ROOT / "Caddyfile").read_text(encoding="utf-8")
-    assert '"stack_profile":"{$STACK_PROFILE}"' in caddyfile
+    assert "handle /state/*" not in caddyfile
+    assert "(security_headers)" in caddyfile
+    assert "file_server" in caddyfile
+    assert "Granian" in caddyfile
+    assert "uWSGI" not in caddyfile
 
 
 def test_set_env_value_replaces_appends_and_preserves_comments(tmp_path: Path) -> None:
@@ -866,3 +888,124 @@ def test_resolve_stack_profile_mismatch_confirmation_and_cancel(tmp_path: Path) 
     )
     assert (profile, source) == ("cpu", "cli->.env")
     assert start_services.parse_env_file(env_file)["STACK_PROFILE"] == "cpu"
+
+
+def test_parse_env_file_handles_utf8_bom_and_inline_comments(tmp_path: Path) -> None:
+    """parse_env_file must strip UTF-8 BOM and unquoted inline comments."""
+    env_file = tmp_path / ".env"
+    env_file.write_bytes(b'\xef\xbb\xbfSTACK_PROFILE=cpu # inline note\nQUOTED="value # keep"\n')
+    parsed = start_services.parse_env_file(env_file)
+    assert parsed["STACK_PROFILE"] == "cpu"
+    assert parsed["QUOTED"] == "value # keep"
+
+
+def test_compose_var_pattern_captures_nested_defaults() -> None:
+    """COMPOSE_VAR_PATTERN must extract both outer and inner vars from nested defaults."""
+    sample = "port: ${API_GW_HTTP_PORT:-${KONG_HTTP_PORT:-8000}}\njwk: ${JWT_JWKS:-${JWT_SECRET}}"
+    found = set(start_services.COMPOSE_VAR_PATTERN.findall(sample))
+    assert {"API_GW_HTTP_PORT", "KONG_HTTP_PORT", "JWT_JWKS", "JWT_SECRET"} <= found
+
+
+def test_ensure_bifrost_config_and_dashboard_config_generation(tmp_path: Path) -> None:
+    """ensure_bifrost_config copies template; generate_dashboard_config escapes JSON and redacts public."""
+    base_cfg = tmp_path / "bifrost" / "config.base.json"
+    base_cfg.parent.mkdir(parents=True)
+    base_cfg.write_text('{"plugins": [{"name": "otel", "enabled": false}]}\n', encoding="utf-8")
+    runtime_cfg = tmp_path / "bifrost" / "config.json"
+
+    assert (
+        start_services.ensure_bifrost_config(
+            runtime_cfg, base_cfg, repo_root=tmp_path, check_only=True
+        )
+        is False
+    )
+    assert not runtime_cfg.exists()
+    assert (
+        start_services.ensure_bifrost_config(
+            runtime_cfg, base_cfg, repo_root=tmp_path, check_only=False
+        )
+        is True
+    )
+    assert runtime_cfg.exists()
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "STACK_PROFILE=gpu-nvidia\nDASHBOARD_HOSTNAME=hub.example.com\n"
+        "N8N_HOSTNAME=n8n.example.com\nOLLAMA_HOSTNAME=ollama.example.com\n"
+        'NEO4J_HOSTNAME=":8008"\nCUSTOM_QUOTE=ignored\n',
+        encoding="utf-8",
+    )
+    priv_out = start_services.generate_dashboard_config(
+        environment="private",
+        env_path=env_file,
+        output_path=tmp_path / "dashboard" / "config.json",
+        repo_root=tmp_path,
+    )
+    priv_data = json.loads(priv_out.read_text(encoding="utf-8"))
+    assert priv_data["stack_profile"] == "gpu-nvidia"
+    assert priv_data["ollama"] == "ollama.example.com"
+
+    pub_out = start_services.generate_dashboard_config(
+        environment="public",
+        env_path=env_file,
+        output_path=tmp_path / "dashboard" / "config.json",
+        repo_root=tmp_path,
+    )
+    pub_data = json.loads(pub_out.read_text(encoding="utf-8"))
+    assert "stack_profile" not in pub_data
+    assert "ollama" not in pub_data
+    assert "neo4j" not in pub_data
+    assert pub_data["dashboard"] == "hub.example.com"
+    assert pub_data["n8n"] == "n8n.example.com"
+
+
+def test_ensure_stack_control_token_appends_without_echoing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """ensure_stack_control_token must auto-generate missing tokens without printing them."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("STACK_PROFILE=cpu\n", encoding="utf-8")
+
+    assert (
+        start_services.ensure_stack_control_token(env_file, repo_root=tmp_path, read_only=True)
+        is False
+    )
+    assert "STACK_CONTROL_TOKEN" not in start_services.parse_env_file(env_file)
+
+    assert start_services.ensure_stack_control_token(env_file, repo_root=tmp_path) is True
+    token = start_services.parse_env_file(env_file)["STACK_CONTROL_TOKEN"]
+    assert len(token) == 64
+    assert token not in capsys.readouterr().out
+
+
+def test_clone_supabase_repo_refuses_to_delete_initialized_db(tmp_path: Path) -> None:
+    """clone_supabase_repo must abort instead of wiping supabase/ when PG data exists."""
+    db_data = tmp_path / "supabase" / "docker" / "volumes" / "db" / "data"
+    db_data.mkdir(parents=True)
+    (db_data / "PG_VERSION").write_text("17\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc_info:
+        start_services.clone_supabase_repo(repo_root=tmp_path)
+    assert exc_info.value.code == 1
+    assert (db_data / "PG_VERSION").exists()
+
+
+def test_prepare_supabase_env_writes_lf_line_endings(tmp_path: Path) -> None:
+    """prepare_supabase_env must write LF line endings even on Windows."""
+    supa_dir = tmp_path / "supabase" / "docker"
+    supa_dir.mkdir(parents=True)
+    (supa_dir / "docker-compose.yml").write_text(
+        "x: ${API_GW_HTTP_PORT:-${KONG_HTTP_PORT:-8000}}\n", encoding="utf-8"
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "API_GW_HTTP_PORT=8000\r\nKONG_HTTP_PORT=8000\r\nUNRELATED=secret\r\n", encoding="utf-8"
+    )
+
+    written = start_services.prepare_supabase_env(env_path=env_file, supabase_docker_dir=supa_dir)
+    assert "API_GW_HTTP_PORT" in written
+    assert "KONG_HTTP_PORT" in written
+    assert "UNRELATED" not in written
+    raw_bytes = (supa_dir / ".env").read_bytes()
+    assert b"\r\n" not in raw_bytes

@@ -32,13 +32,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hmac
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -63,6 +66,10 @@ DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
 DEFAULT_CLI_TIMEOUT_SECONDS = 60.0
 DEFAULT_OLLAMA_TIMEOUT_SECONDS = 3.0
 DEFAULT_METRICS_CACHE_SECONDS = 15.0
+MIN_FORCE_REFRESH_INTERVAL_SECONDS = 2.0
+MAX_REQUEST_BODY_BYTES = 16 * 1024
+CONTROL_TOKEN_HEADER = "X-Control-Token"
+CSRF_HEADER = "X-MyHub-Control"
 STATS_MAX_WORKERS = 8
 MIN_HEALTH_POLL_SECONDS = 0.05
 
@@ -193,7 +200,16 @@ EXCLUDED_SHARED_CONTAINERS: frozenset[str] = frozenset(
 
 
 class ControlError(RuntimeError):
-    """Raised when a service control request fails validation or execution."""
+    """Raised when a service control request fails validation or execution.
+
+    Args:
+        message: Human-readable error message.
+        status_code: Preferred HTTP status code when returned by the API server.
+    """
+
+    def __init__(self, message: str, *, status_code: int = int(HTTPStatus.BAD_GATEWAY)) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class ContainerBackend(Protocol):
@@ -215,7 +231,10 @@ class ContainerBackend(Protocol):
 def _validate_container_allowed(container_name: str) -> None:
     """Ensure ``container_name`` belongs to the optional-group whitelist."""
     if container_name in EXCLUDED_SHARED_CONTAINERS or container_name not in ALLOWED_CONTAINERS:
-        raise ControlError(f"Container '{container_name}' is not allowed for optional control.")
+        raise ControlError(
+            f"Container '{container_name}' is not allowed for optional control.",
+            status_code=int(HTTPStatus.BAD_REQUEST),
+        )
 
 
 def _validate_project_label(container_name: str, inspect_data: dict[str, Any]) -> None:
@@ -226,7 +245,8 @@ def _validate_project_label(container_name: str, inspect_data: dict[str, Any]) -
     if project != PROJECT_NAME:
         raise ControlError(
             f"Refusing to control '{container_name}': expected Compose project '{PROJECT_NAME}', "
-            f"found '{project}'."
+            f"found '{project}'.",
+            status_code=int(HTTPStatus.FORBIDDEN),
         )
 
 
@@ -786,9 +806,15 @@ def resolve_target_groups(targets: list[str]) -> list[str]:
                 resolved.append(target)
         else:
             valid = ", ".join([*SERVICE_GROUPS.keys(), "all"])
-            raise ControlError(f"Unknown service group '{raw_target}'. Valid targets: {valid}.")
+            raise ControlError(
+                f"Unknown service group '{raw_target}'. Valid targets: {valid}.",
+                status_code=int(HTTPStatus.BAD_REQUEST),
+            )
     if not resolved:
-        raise ControlError("At least one service group (or 'all') is required.")
+        raise ControlError(
+            "At least one service group (or 'all') is required.",
+            status_code=int(HTTPStatus.BAD_REQUEST),
+        )
     return resolved
 
 
@@ -797,41 +823,124 @@ def default_desired_state() -> dict[str, bool]:
     return dict.fromkeys(SERVICE_GROUPS, True)
 
 
-def load_state_file(state_path: Path) -> dict[str, Any]:
-    """Load the persisted dashboard state JSON, falling back to defaults if absent."""
+def _backup_corrupt_state_file(state_path: Path) -> Path | None:
+    """Copy a corrupt state file aside with a UTC timestamp suffix for inspection."""
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    backup_path = state_path.with_name(f"{state_path.name}.corrupt.{timestamp}")
+    try:
+        shutil.copy2(state_path, backup_path)
+    except OSError:
+        return None
+    return backup_path
+
+
+def load_state_file_checked(
+    state_path: Path, *, backup_on_error: bool = False
+) -> tuple[dict[str, Any], bool]:
+    """Load the persisted dashboard state JSON and report whether corruption occurred.
+
+    Args:
+        state_path: Path to ``services-state.json``.
+        backup_on_error: When ``True``, copy unreadable/corrupt files to a timestamped backup.
+
+    Returns:
+        Tuple of ``(state_dict, corrupted)``. Missing files return defaults with ``False``.
+    """
     if not state_path.exists():
-        return {"desired": default_desired_state()}
+        return {"desired": default_desired_state()}, False
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {"desired": default_desired_state()}
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(
+            f"[stack-control] Warning: failed to read state file '{state_path}': {exc}\n"
+        )
+        if backup_on_error:
+            backup = _backup_corrupt_state_file(state_path)
+            if backup is not None:
+                sys.stderr.write(f"[stack-control] Backed up corrupt state file to '{backup}'.\n")
+        return {"desired": default_desired_state()}, True
     if not isinstance(data, dict):
-        return {"desired": default_desired_state()}
+        sys.stderr.write(
+            f"[stack-control] Warning: state file '{state_path}' root must be a JSON object.\n"
+        )
+        if backup_on_error:
+            _backup_corrupt_state_file(state_path)
+        return {"desired": default_desired_state()}, True
+    return data, False
+
+
+def load_state_file(state_path: Path) -> dict[str, Any]:
+    """Load the persisted dashboard state JSON, falling back to defaults if absent or corrupt."""
+    data, _ = load_state_file_checked(state_path)
     return data
 
 
 def _normalize_desired(raw_desired: Any) -> dict[str, bool]:
-    """Normalize persisted desired flags against the current group catalog."""
+    """Normalize persisted desired flags strictly against the current group catalog.
+
+    Only actual JSON booleans are accepted; strings such as ``"false"`` fall back to
+    the default with a warning instead of coercing to ``True``.
+    """
     defaults = default_desired_state()
     if not isinstance(raw_desired, dict):
         return defaults
-    return {
-        group_name: bool(raw_desired[group_name])
-        if group_name in raw_desired
-        else defaults[group_name]
-        for group_name in SERVICE_GROUPS
-    }
+    normalized: dict[str, bool] = {}
+    for group_name in SERVICE_GROUPS:
+        if group_name not in raw_desired:
+            normalized[group_name] = defaults[group_name]
+            continue
+        value = raw_desired[group_name]
+        if isinstance(value, bool):
+            normalized[group_name] = value
+        else:
+            sys.stderr.write(
+                f"[stack-control] Warning: ignoring non-boolean desired flag for "
+                f"'{group_name}' ({value!r}); using default {defaults[group_name]}.\n"
+            )
+            normalized[group_name] = defaults[group_name]
+    return normalized
+
+
+@contextlib.contextmanager
+def _state_file_lock(state_path: Path) -> Generator[None]:
+    """Acquire an advisory cross-process lock alongside ``state_path``."""
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = state_path.with_name(f".{state_path.name}.lock")
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def write_state_atomic(state_path: Path, payload: dict[str, Any]) -> None:
-    """Atomically write the state snapshot JSON to disk using UTF-8 encoding."""
+    """Atomically write the state snapshot JSON to disk with ``fsync`` durability."""
     state_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = state_path.with_name(
         f".{state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     )
     serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     try:
-        temp_path.write_text(serialized, encoding="utf-8")
+        with temp_path.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
         temp_path.replace(state_path)
     finally:
         if temp_path.exists():
@@ -869,26 +978,32 @@ class ServiceController:
         self._metrics_lock = threading.Lock()
         self._metrics_cache: dict[str, Any] | None = None
         self._metrics_cached_at: float = 0.0
+        self._status_cache: dict[str, Any] | None = None
+        self._status_cached_at: float = 0.0
 
     def _invalidate_metrics_cache(self) -> None:
-        """Clear cached read-only metrics after a start/stop/sync mutation."""
+        """Clear cached read-only metrics and status snapshots after a mutation."""
         with self._metrics_lock:
             self._metrics_cache = None
             self._metrics_cached_at = 0.0
+            self._status_cache = None
+            self._status_cached_at = 0.0
 
     def get_metrics(self, *, force_refresh: bool = False) -> dict[str, Any]:
         """Collect read-only container metrics, detected profile, and Ollama VRAM with caching.
 
         Never modifies ``services-state.json``. Cached for ``metrics_cache_seconds`` (default 15s)
-        to protect Docker from burst polling across multiple browser tabs.
+        to protect Docker from burst polling across multiple browser tabs. Force refreshes are
+        coalesced behind a short minimum interval (``MIN_FORCE_REFRESH_INTERVAL_SECONDS``).
         """
         with self._metrics_lock:
             now = time.monotonic()
-            if (
-                not force_refresh
-                and self._metrics_cache is not None
-                and (now - self._metrics_cached_at) < self._metrics_cache_seconds
-            ):
+            age = now - self._metrics_cached_at
+            cache_valid = self._metrics_cache is not None and (
+                (not force_refresh and age < self._metrics_cache_seconds)
+                or (force_refresh and age < MIN_FORCE_REFRESH_INTERVAL_SECONDS)
+            )
+            if cache_valid and self._metrics_cache is not None:
                 cached = dict(self._metrics_cache)
                 cached["cached"] = True
                 return cached
@@ -1019,13 +1134,33 @@ class ServiceController:
             "groups": groups_payload,
         }
 
+    def get_status_cached(self) -> dict[str, Any]:
+        """Return a read-only, cached snapshot without writing disk or blocking on mutations."""
+        with self._metrics_lock:
+            now = time.monotonic()
+            if (
+                self._status_cache is not None
+                and (now - self._status_cached_at) < self._metrics_cache_seconds
+            ):
+                return dict(self._status_cache)
+            existing = load_state_file(self._state_path)
+            desired = _normalize_desired(existing.get("desired"))
+            snapshot = self.build_snapshot(
+                desired=desired,
+                updated_by=str(existing.get("updated_by") or "api-readonly"),
+            )
+            self._status_cache = snapshot
+            self._status_cached_at = time.monotonic()
+            return dict(snapshot)
+
     def refresh_status(self, updated_by: str = "cli") -> dict[str, Any]:
         """Inspect Docker and persist a refreshed snapshot without altering desired flags."""
-        with self._lock:
+        with self._lock, _state_file_lock(self._state_path):
             existing = load_state_file(self._state_path)
             desired = _normalize_desired(existing.get("desired"))
             snapshot = self.build_snapshot(desired=desired, updated_by=updated_by)
             write_state_atomic(self._state_path, snapshot)
+            self._invalidate_metrics_cache()
             return snapshot
 
     def _inspect_and_validate_container(self, container_name: str) -> dict[str, Any] | None:
@@ -1037,7 +1172,7 @@ class ServiceController:
         return inspect_data
 
     def _wait_for_stage_healthy(self, stage: tuple[str, ...]) -> None:
-        """Poll containers in a stage until all report ``healthy`` (or timeout)."""
+        """Poll containers in a stage until all report ``healthy`` (or fail fast)."""
         deadline = time.monotonic() + self._health_timeout_seconds
         pending = set(stage)
 
@@ -1051,9 +1186,18 @@ class ServiceController:
                         f"Container '{container_name}' disappeared while waiting for health."
                     )
                 health = normalized["health"]
+                if not normalized["running"]:
+                    raise ControlError(
+                        f"Container '{container_name}' exited ({normalized['status']}) "
+                        "while waiting for health."
+                    )
                 if health == "healthy":
                     continue
-                if health is None and normalized["running"]:
+                if health == "unhealthy":
+                    raise ControlError(
+                        f"Container '{container_name}' reported unhealthy while starting."
+                    )
+                if health is None:
                     continue
                 still_pending.add(container_name)
 
@@ -1077,11 +1221,14 @@ class ServiceController:
         for stage_index, stage in enumerate(group.start_stages):
             present_containers: list[str] = []
             for container_name in stage:
-                if dry_run:
+                if dry_run and not only_if_needed:
                     actions.append(f"start {container_name}")
                     continue
                 inspect_data = self._inspect_and_validate_container(container_name)
                 if inspect_data is None:
+                    if dry_run:
+                        actions.append(f"missing {container_name}")
+                        continue
                     raise ControlError(
                         f"Container '{container_name}' does not exist yet. "
                         "Run 'python start_services.py' first to create stack containers."
@@ -1089,6 +1236,9 @@ class ServiceController:
                 if only_if_needed and _extract_container_state(inspect_data)["running"]:
                     actions.append(f"already running {container_name}")
                     present_containers.append(container_name)
+                    continue
+                if dry_run:
+                    actions.append(f"start {container_name}")
                     continue
                 self._backend.start_container(container_name)
                 actions.append(f"started {container_name}")
@@ -1113,7 +1263,7 @@ class ServiceController:
         actions: list[str] = []
         for stage in group.stop_stages:
             for container_name in stage:
-                if dry_run:
+                if dry_run and not only_if_needed:
                     actions.append(f"stop {container_name}")
                     continue
                 inspect_data = self._inspect_and_validate_container(container_name)
@@ -1122,6 +1272,9 @@ class ServiceController:
                     continue
                 if only_if_needed and not _extract_container_state(inspect_data)["running"]:
                     actions.append(f"already stopped {container_name}")
+                    continue
+                if dry_run:
+                    actions.append(f"stop {container_name}")
                     continue
                 self._backend.stop_container(
                     container_name, timeout_seconds=self._stop_timeout_seconds
@@ -1138,20 +1291,19 @@ class ServiceController:
     ) -> dict[str, Any]:
         """Start or stop one or more optional groups and persist synchronized state."""
         targets = resolve_target_groups(group_names)
-        with self._lock:
+        with self._lock, _state_file_lock(self._state_path):
             existing = load_state_file(self._state_path)
             desired = _normalize_desired(existing.get("desired"))
             actions: list[str] = []
 
-            for group_name in targets:
-                group = SERVICE_GROUPS[group_name]
-                if running:
-                    actions.extend(self._start_group_unlocked(group, dry_run=dry_run))
-                else:
-                    actions.extend(self._stop_group_unlocked(group, dry_run=dry_run))
-                desired[group_name] = running
-
             if dry_run:
+                for group_name in targets:
+                    group = SERVICE_GROUPS[group_name]
+                    if running:
+                        actions.extend(self._start_group_unlocked(group, dry_run=True))
+                    else:
+                        actions.extend(self._stop_group_unlocked(group, dry_run=True))
+                    desired[group_name] = running
                 return {
                     "dry_run": True,
                     "action": "start" if running else "stop",
@@ -1160,11 +1312,20 @@ class ServiceController:
                     "desired": desired,
                 }
 
-            snapshot = self.build_snapshot(desired=desired, updated_by=updated_by)
-            snapshot["actions"] = actions
-            write_state_atomic(self._state_path, snapshot)
-            self._invalidate_metrics_cache()
-            return snapshot
+            try:
+                for group_name in targets:
+                    group = SERVICE_GROUPS[group_name]
+                    if running:
+                        actions.extend(self._start_group_unlocked(group, dry_run=False))
+                    else:
+                        actions.extend(self._stop_group_unlocked(group, dry_run=False))
+                    desired[group_name] = running
+                snapshot = self.build_snapshot(desired=desired, updated_by=updated_by)
+                snapshot["actions"] = actions
+                write_state_atomic(self._state_path, snapshot)
+                return snapshot
+            finally:
+                self._invalidate_metrics_cache()
 
     def sync(
         self,
@@ -1173,23 +1334,22 @@ class ServiceController:
         dry_run: bool = False,
     ) -> dict[str, Any]:
         """Refresh state from Docker, or reconcile Docker containers to match saved ``desired``."""
-        with self._lock:
+        with self._lock, _state_file_lock(self._state_path):
             existing = load_state_file(self._state_path)
             desired = _normalize_desired(existing.get("desired"))
             actions: list[str] = []
 
-            if apply_desired:
-                for group_name, group in SERVICE_GROUPS.items():
-                    if desired[group_name]:
-                        actions.extend(
-                            self._start_group_unlocked(group, dry_run=dry_run, only_if_needed=True)
-                        )
-                    else:
-                        actions.extend(
-                            self._stop_group_unlocked(group, dry_run=dry_run, only_if_needed=True)
-                        )
-
             if dry_run:
+                if apply_desired:
+                    for group_name, group in SERVICE_GROUPS.items():
+                        if desired[group_name]:
+                            actions.extend(
+                                self._start_group_unlocked(group, dry_run=True, only_if_needed=True)
+                            )
+                        else:
+                            actions.extend(
+                                self._stop_group_unlocked(group, dry_run=True, only_if_needed=True)
+                            )
                 return {
                     "dry_run": True,
                     "action": "sync-apply" if apply_desired else "sync-refresh",
@@ -1197,16 +1357,59 @@ class ServiceController:
                     "desired": desired,
                 }
 
-            snapshot = self.build_snapshot(desired=desired, updated_by=updated_by)
-            if actions:
-                snapshot["actions"] = actions
-            write_state_atomic(self._state_path, snapshot)
-            self._invalidate_metrics_cache()
-            return snapshot
+            try:
+                if apply_desired:
+                    for group_name, group in SERVICE_GROUPS.items():
+                        if desired[group_name]:
+                            actions.extend(
+                                self._start_group_unlocked(
+                                    group, dry_run=False, only_if_needed=True
+                                )
+                            )
+                        else:
+                            actions.extend(
+                                self._stop_group_unlocked(group, dry_run=False, only_if_needed=True)
+                            )
+                snapshot = self.build_snapshot(desired=desired, updated_by=updated_by)
+                if actions:
+                    snapshot["actions"] = actions
+                write_state_atomic(self._state_path, snapshot)
+                return snapshot
+            finally:
+                self._invalidate_metrics_cache()
 
 
-def make_api_handler(controller: ServiceController) -> type[BaseHTTPRequestHandler]:
+def build_allowed_hosts(dashboard_hostname: str, dashboard_port: int) -> set[str]:
+    """Compute lowercase allowed ``Host`` hostnames (without port) for DNS-rebinding defense."""
+    hosts = {"localhost", "127.0.0.1", "::1"}
+    raw = dashboard_hostname.strip()
+    if raw and not raw.startswith(":"):
+        parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+        if parsed.hostname:
+            hosts.add(parsed.hostname.lower())
+    _ = dashboard_port
+    return hosts
+
+
+def _extract_hostname(host_header: str) -> str:
+    """Extract lowercase hostname from an HTTP ``Host`` or URL authority header."""
+    raw = host_header.strip()
+    if not raw:
+        return ""
+    parsed = urlparse(f"//{raw}")
+    return (parsed.hostname or "").lower()
+
+
+def make_api_handler(
+    controller: ServiceController,
+    *,
+    auth_token: str | None = None,
+    allowed_hosts: set[str] | None = None,
+    require_csrf_header: bool = False,
+) -> type[BaseHTTPRequestHandler]:
     """Build an HTTP request handler class bound to ``controller``."""
+
+    normalized_hosts = {h.lower() for h in allowed_hosts} if allowed_hosts else None
 
     class ControlRequestHandler(BaseHTTPRequestHandler):
         """HTTP handler exposing the private dashboard optional-services API."""
@@ -1220,22 +1423,83 @@ def make_api_handler(controller: ServiceController) -> type[BaseHTTPRequestHandl
         def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
             """Serialize and write a JSON response with ``no-store`` caching."""
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(int(status))
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(int(status))
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+        def _drain_request_body(self) -> bool:
+            """Read and discard bounded POST bodies so HTTP/1.1 keep-alive stays clean."""
+            raw_len = self.headers.get("Content-Length")
+            if not raw_len:
+                return True
+            try:
+                content_length = int(raw_len)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length."})
+                return False
+            if content_length < 0 or content_length > MAX_REQUEST_BODY_BYTES:
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"error": "Request body too large."},
+                )
+                return False
+            if content_length > 0:
+                self.rfile.read(content_length)
+            return True
+
+        def _authorize_request(self, *, is_post: bool) -> bool:
+            """Validate token auth, DNS-rebinding ``Host``, and CSRF headers/origin."""
+            if auth_token:
+                supplied = self.headers.get(CONTROL_TOKEN_HEADER, "")
+                if not hmac.compare_digest(supplied, auth_token):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized."})
+                    return False
+
+            if normalized_hosts is not None:
+                host_name = _extract_hostname(self.headers.get("Host", ""))
+                if not host_name or host_name not in normalized_hosts:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid Host header."})
+                    return False
+
+            if is_post:
+                if require_csrf_header and self.headers.get(CSRF_HEADER) != "1":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": f"Missing required {CSRF_HEADER} header."},
+                    )
+                    return False
+                origin = self.headers.get("Origin")
+                if origin and normalized_hosts is not None:
+                    origin_host = (urlparse(origin).hostname or "").lower()
+                    if not origin_host or origin_host not in normalized_hosts:
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid Origin header."})
+                        return False
+                referer = self.headers.get("Referer")
+                if not origin and referer and normalized_hosts is not None:
+                    referer_host = (urlparse(referer).hostname or "").lower()
+                    if not referer_host or referer_host not in normalized_hosts:
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid Referer header."})
+                        return False
+            return True
 
         def do_GET(self) -> None:
-            """Handle ``GET /api/control/status`` and read-only ``GET /api/control/metrics``."""
+            """Handle read-only ``GET /api/control/status`` and ``GET /api/control/metrics``."""
+            if not self._authorize_request(is_post=False):
+                return
             parsed = urlparse(self.path)
             if parsed.path == "/api/control/status":
                 try:
-                    snapshot = controller.refresh_status(updated_by="api")
+                    snapshot = controller.get_status_cached()
                     self._send_json(HTTPStatus.OK, snapshot)
                 except ControlError as exc:
-                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                    self._send_json(HTTPStatus(exc.status_code), {"error": str(exc)})
                 return
 
             if parsed.path == "/api/control/metrics":
@@ -1245,13 +1509,17 @@ def make_api_handler(controller: ServiceController) -> type[BaseHTTPRequestHandl
                     payload = controller.get_metrics(force_refresh=force_refresh)
                     self._send_json(HTTPStatus.OK, payload)
                 except ControlError as exc:
-                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                    self._send_json(HTTPStatus(exc.status_code), {"error": str(exc)})
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
 
         def do_POST(self) -> None:
             """Handle group start/stop and sync POST endpoints."""
+            if not self._drain_request_body():
+                return
+            if not self._authorize_request(is_post=True):
+                return
             parsed = urlparse(self.path)
             parts = [segment for segment in parsed.path.split("/") if segment]
             try:
@@ -1278,12 +1546,7 @@ def make_api_handler(controller: ServiceController) -> type[BaseHTTPRequestHandl
 
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
             except ControlError as exc:
-                status = (
-                    HTTPStatus.BAD_REQUEST
-                    if "Unknown service group" in str(exc) or "not allowed" in str(exc)
-                    else HTTPStatus.BAD_GATEWAY
-                )
-                self._send_json(status, {"error": str(exc)})
+                self._send_json(HTTPStatus(exc.status_code), {"error": str(exc)})
 
     return ControlRequestHandler
 
@@ -1416,10 +1679,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("CONTROL_HOST", DEFAULT_LISTEN_HOST),
         help=f"Bind address (default: {DEFAULT_LISTEN_HOST}).",
     )
+    raw_port = os.environ.get("CONTROL_PORT", str(DEFAULT_LISTEN_PORT)).strip()
+    try:
+        default_port = int(raw_port) if raw_port else DEFAULT_LISTEN_PORT
+    except ValueError:
+        default_port = DEFAULT_LISTEN_PORT
     serve_parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("CONTROL_PORT", str(DEFAULT_LISTEN_PORT))),
+        default=default_port,
         help=f"Bind port (default: {DEFAULT_LISTEN_PORT}).",
     )
     serve_parser.add_argument(
@@ -1449,8 +1717,18 @@ def reconcile_on_startup(
 ) -> bool:
     """Reconcile optional containers to saved ``desired`` state with retries on boot.
 
-    Returns ``True`` when reconciliation succeeds, or ``False`` if all retries fail.
+    Returns ``True`` when reconciliation succeeds, or ``False`` if all retries fail or the
+    state file is corrupt (to avoid auto-starting every group from fallback defaults).
     """
+    _, corrupted = load_state_file_checked(controller.state_path, backup_on_error=True)
+    if corrupted:
+        sys.stderr.write(
+            "[stack-control] Skipping startup reconcile because the state file could not be "
+            "parsed safely.\n"
+        )
+        sys.stderr.flush()
+        return False
+
     for attempt in range(1, max_attempts + 1):
         try:
             snapshot = controller.sync(apply_desired=True, updated_by="startup-reconcile")
@@ -1496,13 +1774,27 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "serve":
+            control_token = os.environ.get("STACK_CONTROL_TOKEN", "").strip()
+            if not control_token:
+                sys.stderr.write(
+                    "Error: STACK_CONTROL_TOKEN must be set before starting stack-control.\n"
+                )
+                return 1
+            dashboard_hostname = os.environ.get("DASHBOARD_HOSTNAME", f":{args.port}")
+            allowed_hosts = build_allowed_hosts(dashboard_hostname, args.port)
             backend: ContainerBackend = DockerProxyBackend(proxy_url=args.proxy_url)
             controller = ServiceController(
                 backend=backend,
                 state_path=args.state_file,
                 ollama_url=args.ollama_url,
             )
-            server = ThreadingHTTPServer((args.host, args.port), make_api_handler(controller))
+            handler = make_api_handler(
+                controller,
+                auth_token=control_token,
+                allowed_hosts=allowed_hosts,
+                require_csrf_header=True,
+            )
+            server = ThreadingHTTPServer((args.host, args.port), handler)
             sys.stdout.write(
                 f"[stack-control] Listening on http://{args.host}:{args.port} "
                 f"(proxy={args.proxy_url}, ollama={args.ollama_url}, state={args.state_file}, "

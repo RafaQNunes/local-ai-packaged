@@ -1,3 +1,5 @@
 handle /api/control/* {
-    reverse_proxy stack-control:8095
+    reverse_proxy stack-control:8095 {
+        header_up X-Control-Token {$STACK_CONTROL_TOKEN}
+    }
 }

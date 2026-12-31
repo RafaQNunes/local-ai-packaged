@@ -16,26 +16,32 @@ volumes:
   langfuse_clickhouse_logs:
   langfuse_minio_data:
 
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-n8n: &service-n8n
-  image: n8nio/n8n:latest
+  image: n8nio/n8n:${N8N_VERSION:-3.7.9}
+  logging: *default-logging
   environment:
     - DB_TYPE=postgresdb
     - DB_POSTGRESDB_HOST=db
     - DB_POSTGRESDB_USER=postgres
-    - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+    - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     - DB_POSTGRESDB_DATABASE=postgres
     - N8N_DIAGNOSTICS_ENABLED=false
     - N8N_PERSONALIZATION_ENABLED=false
     - N8N_ENCRYPTION_KEY
     - N8N_USER_MANAGEMENT_JWT_SECRET
     - N8N_WEBHOOK_URL=${N8N_HOSTNAME:+https://}${N8N_HOSTNAME:-http://localhost:5678}
-    # Enabled to allow LocalFileTrigger and ExecuteCommand nodes in n8n v2+ (required for /data/shared RAG workflows)
-    - NODES_EXCLUDE=[]
 
 x-ollama: &service-ollama
   image: ollama/ollama:latest
   container_name: ollama
   restart: unless-stopped
+  logging: *default-logging
   expose:
     - 11434/tcp
   environment:
@@ -60,16 +66,16 @@ x-init-ollama: &init-ollama
     - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull ${DEFAULT_CHAT_MODEL:-gemma4:e2b} && OLLAMA_HOST=ollama:11434 ollama pull ${DEFAULT_EMBEDDING_MODEL:-bge-m3}"
 
 x-langfuse-env: &langfuse-common-env
-  DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
-  SALT: ${LANGFUSE_SALT}
-  ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+  DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/postgres
+  SALT: ${LANGFUSE_SALT:?Set LANGFUSE_SALT in .env}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env}
   TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-true}
   LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: ${LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES:-true}
   LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST: ${LANGFUSE_LLM_CONNECTION_WHITELISTED_HOST:-host.docker.internal,ollama,bifrost}
   CLICKHOUSE_MIGRATION_URL: ${CLICKHOUSE_MIGRATION_URL:-clickhouse://clickhouse:9000}
   CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
   CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
-  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env}
   CLICKHOUSE_CLUSTER_ENABLED: ${CLICKHOUSE_CLUSTER_ENABLED:-false}
   LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse}
   LANGFUSE_S3_EVENT_UPLOAD_REGION: ${LANGFUSE_S3_EVENT_UPLOAD_REGION:-auto}
@@ -107,9 +113,10 @@ x-langfuse-env: &langfuse-common-env
 
 services:
   langflow:
-    image: langflowai/langflow:latest
+    image: langflowai/langflow:${LANGFLOW_VERSION:-1.14.1}
     restart: unless-stopped
     container_name: langflow
+    logging: *default-logging
     expose:
       - 7860/tcp
     environment:
@@ -117,7 +124,7 @@ services:
       - LANGFLOW_PORT=7860
       - LANGFLOW_CONFIG_DIR=/app/langflow
       - LANGFLOW_DATABASE_URL=sqlite:////app/langflow/langflow.db
-      - LANGFLOW_AUTO_LOGIN=${LANGFLOW_AUTO_LOGIN:-true}
+      - LANGFLOW_AUTO_LOGIN=${LANGFLOW_AUTO_LOGIN:-false}
       - LANGFLOW_SUPERUSER
       - LANGFLOW_SUPERUSER_PASSWORD
       - LANGFLOW_SECRET_KEY
@@ -131,16 +138,14 @@ services:
     deploy:
       resources:
         limits:
-          cpus : 2.0
+          cpus: "2.0"
           memory: 2G
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     restart: unless-stopped
     container_name: open-webui
-    depends_on:
-      bifrost:
-        condition: service_healthy
+    logging: *default-logging
     expose:
       - 8080/tcp
     environment:
@@ -158,9 +163,10 @@ services:
           memory: 3G
 
   bifrost:
-    image: maximhq/bifrost:latest
+    image: maximhq/bifrost:${BIFROST_VERSION:-v2.9.2}
     container_name: bifrost
     restart: unless-stopped
+    logging: *default-logging
     expose:
       - 4000/tcp
     environment:
@@ -178,7 +184,6 @@ services:
     volumes:
       - bifrost_data:/app/data
       - ./bifrost/config.json:/app/data/config.json:ro
-      - ./bifrost:/app/bifrost:ro
     cap_drop:
       - ALL
     security_opt:
@@ -215,9 +220,10 @@ services:
       - ./shared:/data/shared
 
   qdrant:
-    image: qdrant/qdrant
+    image: qdrant/qdrant:${QDRANT_VERSION:-v1.21.0}
     container_name: qdrant
     restart: unless-stopped
+    logging: *default-logging
     expose:
       - 6333/tcp
       - 6334/tcp
@@ -225,7 +231,8 @@ services:
       - qdrant_storage:/qdrant/storage
 
   neo4j:
-    image: neo4j:latest
+    image: neo4j:${NEO4J_VERSION:-2026.10.2}
+    logging: *default-logging
     volumes:
         - ./neo4j/logs:/logs
         - ./neo4j/config:/config
@@ -236,11 +243,11 @@ services:
       - 7474/tcp
       - 7687/tcp
     environment:
-        - NEO4J_AUTH=${NEO4J_AUTH:-neo4j/your_password}
+        - NEO4J_AUTH=${NEO4J_AUTH:?Set NEO4J_AUTH in .env}
         - NEO4J_server_memory_heap_initial__size=256M
         - NEO4J_server_memory_heap_max__size=512M
         - NEO4J_server_memory_pagecache_size=256M
-    restart: always
+    restart: unless-stopped
     deploy:
       resources:
         limits:
@@ -291,7 +298,8 @@ services:
   langfuse-worker:
     container_name: langfuse-worker
     image: langfuse/langfuse-worker:4
-    restart: always
+    restart: unless-stopped
+    logging: *default-logging
     depends_on: &langfuse-depends-on
       postgres:
         condition: service_healthy
@@ -316,14 +324,15 @@ services:
   langfuse-web:
     container_name: langfuse-web
     image: langfuse/langfuse:4
-    restart: always
+    restart: unless-stopped
+    logging: *default-logging
     depends_on: *langfuse-depends-on
     expose:
       - 3000/tcp
     environment:
       <<: *langfuse-common-env
       NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set NEXTAUTH_SECRET in .env}
       LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-}
       LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-}
       LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-}
@@ -342,7 +351,8 @@ services:
   clickhouse:
     container_name: langfuse-clickhouse
     image: clickhouse/clickhouse-server:26.8-alpine
-    restart: always
+    restart: unless-stopped
+    logging: *default-logging
     user: "101:101"
     expose:
       - 8123/tcp
@@ -351,7 +361,7 @@ services:
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: clickhouse
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env}
     volumes:
       - langfuse_clickhouse_data:/var/lib/clickhouse
       - langfuse_clickhouse_logs:/var/log/clickhouse-server
@@ -377,7 +387,8 @@ services:
   minio:
     container_name: langfuse-minio
     image: pgsty/minio:latest
-    restart: always
+    restart: unless-stopped
+    logging: *default-logging
     entrypoint: sh
     # create the 'langfuse' bucket before starting the service
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
@@ -386,7 +397,7 @@ services:
       - 9001/tcp
     environment:
       MINIO_ROOT_USER: minio
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
     volumes:
       - langfuse_minio_data:/data
     healthcheck:
@@ -405,6 +416,7 @@ services:
     container_name: langfuse-postgres
     image: postgres:${POSTGRES_VERSION:-17}
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 3s
@@ -414,7 +426,7 @@ services:
       - 5432/tcp
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: postgres
     volumes:
       - langfuse_postgres_data:/var/lib/postgresql/data
@@ -427,7 +439,7 @@ services:
   redis:
     container_name: redis
     image: docker.io/valkey/valkey:8-alpine
-    command: valkey-server --save 30 1 --loglevel warning
+    command: valkey-server --save 30 1 --loglevel warning --maxmemory 192mb --maxmemory-policy noeviction
     restart: unless-stopped
     expose:
       - 6379/tcp
@@ -449,6 +461,10 @@ services:
       interval: 3s
       timeout: 10s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 256M
 
   searxng:
     container_name: searxng

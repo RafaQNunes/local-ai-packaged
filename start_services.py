@@ -21,12 +21,14 @@ import platform
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 
+REPO_ROOT: Path = Path(__file__).resolve().parent
 VALID_PROFILES: tuple[str, ...] = ("cpu", "gpu-nvidia", "gpu-amd", "none")
 CONFIRM_YES_VALUES: frozenset[str] = frozenset({"y", "yes", "s", "sim"})
 
@@ -62,6 +64,16 @@ EXAMPLE_SECRET_DEFAULTS: dict[str, frozenset[str]] = {
     "S3_PROTOCOL_ACCESS_KEY_SECRET": frozenset(
         {"850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907"}
     ),
+    "ANON_KEY": frozenset(
+        {
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyAgCiAgICAicm9sZSI6ICJhbm9uIiwKICAgICJpc3MiOiAic3VwYWJhc2UtZGVtbyIsCiAgICAiaWF0IjogMTY0MTc2OTIwMCwKICAgICJleHAiOiAxNzk5NTM1NjAwCn0.dc_X5iR_VP_qT0zsiyj_I_OZ2T9FtRU2BBNWN8Bu4GE"
+        }
+    ),
+    "SERVICE_ROLE_KEY": frozenset(
+        {
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyAgCiAgICAicm9sZSI6ICJzZXJ2aWNlX3JvbGUiLAogICAgImlzcyI6ICJzdXBhYmFzZS1kZW1vIiwKICAgICJpYXQiOiAxNjQxNzY5MjAwLAogICAgImV4cCI6IDE3OTk1MzU2MDAKfQ.DaYlNEoUrrEn2Ig7tqibS-PHK5vgusbcbo7X36XVt4Q"
+        }
+    ),
 }
 
 SUPABASE_JWT_TTL_SECONDS: int = 315_360_000  # 10 years
@@ -80,8 +92,28 @@ PUBLIC_HOSTNAME_KEYS: tuple[str, ...] = (
     "NEO4J_HOSTNAME",
     "BIFROST_HOSTNAME",
 )
+DASHBOARD_CONFIG_MAP: tuple[tuple[str, str], ...] = (
+    ("dashboard", "DASHBOARD_HOSTNAME"),
+    ("n8n", "N8N_HOSTNAME"),
+    ("webui", "WEBUI_HOSTNAME"),
+    ("langflow", "LANGFLOW_HOSTNAME"),
+    ("langfuse", "LANGFUSE_HOSTNAME"),
+    ("supabase", "SUPABASE_HOSTNAME"),
+    ("neo4j", "NEO4J_HOSTNAME"),
+    ("ollama", "OLLAMA_HOSTNAME"),
+    ("searxng", "SEARXNG_HOSTNAME"),
+    ("bifrost", "BIFROST_HOSTNAME"),
+)
+COMMENTED_CADDY_DASHBOARD_KEYS: frozenset[str] = frozenset({"ollama", "searxng", "bifrost"})
+EXISTING_DATA_VOLUME_HINTS: tuple[str, ...] = (
+    "localai_langfuse_postgres_data",
+    "localai_n8n_storage",
+    "localai_bifrost_data",
+    "localai_langflow",
+    "localai_open-webui",
+)
 
-COMPOSE_VAR_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+)(?::[-+?][^}]*)?\}")
+COMPOSE_VAR_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+)")
 COMPOSE_BARE_ENV_PATTERN = re.compile(r"^\s*-\s+([A-Z][A-Z0-9_]+)\s*$", re.MULTILINE)
 HEX_64_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
 LANGFUSE_PUBLIC_KEY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{3,127}")
@@ -154,9 +186,25 @@ def get_compose_cmd() -> list[str]:
     return ["docker", "compose"]
 
 
+def _chmod_owner_only(path: Path) -> None:
+    """Restrict file permissions to ``0o600`` on POSIX hosts (no-op on Windows)."""
+    if os.name == "nt":
+        return
+    with contextlib.suppress(OSError):
+        path.chmod(0o600)
+
+
+def _strip_unquoted_inline_comment(value: str) -> str:
+    """Remove an unquoted trailing `` # comment`` from an env value."""
+    for idx, ch in enumerate(value):
+        if ch == "#" and idx > 0 and value[idx - 1] in (" ", "\t"):
+            return value[:idx].rstrip()
+    return value
+
+
 def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
     """
-    Parse active ``KEY=VALUE`` pairs from an env file, stripping surrounding quotes.
+    Parse active ``KEY=VALUE`` pairs from an env file, stripping surrounding quotes and BOM.
 
     Args:
         path: Path to the env file to read.
@@ -166,7 +214,7 @@ def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
     """
     env_path = Path(path)
     values: dict[str, str] = {}
-    with env_path.open(encoding="utf-8") as handle:
+    with env_path.open(encoding="utf-8-sig") as handle:
         for line in handle:
             stripped = line.strip()
             if not stripped or stripped.startswith("#") or "=" not in stripped:
@@ -178,6 +226,8 @@ def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
                 (value[0] == '"' and value[-1] == '"') or (value[0] == "'" and value[-1] == "'")
             ):
                 value = value[1:-1]
+            else:
+                value = _strip_unquoted_inline_comment(value)
             values[key] = value
     return values
 
@@ -193,7 +243,8 @@ def set_env_value(
     Atomically set or append ``KEY=VALUE`` in an env file while preserving comments.
 
     Replaces the active ``KEY=...`` line (including empty ``KEY=``) in place or
-    appends ``KEY=VALUE`` to the end when missing. Never prints other env values.
+    appends ``KEY=VALUE`` to the end when missing. Preserves ``0o600`` on POSIX and
+    never prints other env values.
 
     Args:
         env_path: Path to the target ``.env`` file.
@@ -210,7 +261,7 @@ def set_env_value(
         raise FileNotFoundError(f"Env file not found: {resolved}")
 
     key_pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
-    raw_lines = resolved.read_text(encoding="utf-8").splitlines()
+    raw_lines = resolved.read_text(encoding="utf-8-sig").splitlines()
     updated_lines: list[str] = []
     replaced = False
 
@@ -231,6 +282,7 @@ def set_env_value(
     serialized = "\n".join(updated_lines) + "\n"
     try:
         temp_path.write_text(serialized, encoding="utf-8", newline="\n")
+        _chmod_owner_only(temp_path)
         temp_path.replace(resolved)
     finally:
         if temp_path.exists():
@@ -488,15 +540,31 @@ def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
     Raises:
         ValueError: If the path traverses a symlink/junction or resolves outside ``repo_root``.
     """
-    root = (Path(__file__).resolve().parent if repo_root is None else Path(repo_root)).resolve()
+    raw_root = REPO_ROOT if repo_root is None else Path(repo_root)
+    root = raw_root.resolve()
     candidate = Path(path)
     raw_path = candidate if candidate.is_absolute() else root / candidate
 
-    for part in (raw_path, *raw_path.parents):
-        if part == root or part == part.parent:
+    rel_parts: tuple[str, ...] | None = None
+    for base in (root, raw_root.absolute()):
+        try:
+            rel_parts = raw_path.relative_to(base).parts
             break
-        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
-            raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
+        except ValueError:
+            continue
+
+    if rel_parts is not None:
+        current = root
+        for segment in rel_parts:
+            current = current / segment
+            if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+                raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
+    else:
+        for part in (raw_path, *raw_path.parents):
+            if part == part.parent:
+                break
+            if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
+                raise ValueError(f"Refusing to access symlink or junction path: {raw_path}")
 
     resolved = raw_path.resolve()
     try:
@@ -504,6 +572,133 @@ def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
     except ValueError as exc:
         raise ValueError(f"Refusing to access path outside repository root: {resolved}") from exc
     return resolved
+
+
+def ensure_bifrost_config(
+    config_path: Path | str = "bifrost/config.json",
+    base_path: Path | str = "bifrost/config.base.json",
+    *,
+    repo_root: Path | None = None,
+    check_only: bool = False,
+) -> bool:
+    """
+    Ensure runtime ``bifrost/config.json`` exists by copying ``bifrost/config.base.json``.
+
+    Args:
+        config_path: Destination runtime Bifrost config path (gitignored).
+        base_path: Tracked base template path.
+        repo_root: Allowed repository root directory.
+        check_only: When ``True``, report status without creating the file.
+
+    Returns:
+        ``True`` if ``config_path`` exists (or was created), else ``False``.
+    """
+    target = _resolve_repo_file(config_path, repo_root=repo_root)
+    template = _resolve_repo_file(base_path, repo_root=repo_root)
+    if target.exists():
+        return True
+    if not template.exists():
+        _emit(f"Warning: Bifrost base template not found at {template}.")
+        return False
+    if check_only:
+        _emit(
+            f"Bifrost runtime config not created yet (will be generated from {template.name} on start)."
+        )
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(template, target)
+    _emit(f"Created {target.name} from {template.name}.")
+    return True
+
+
+def ensure_stack_control_token(
+    env_path: Path | str = ".env",
+    *,
+    repo_root: Path | None = None,
+    read_only: bool = False,
+) -> bool:
+    """
+    Auto-generate and persist ``STACK_CONTROL_TOKEN`` in ``.env`` if missing or empty.
+
+    Never echoes the token value.
+
+    Args:
+        env_path: Path to root ``.env``.
+        repo_root: Allowed repository root directory.
+        read_only: When ``True``, only warn without modifying ``.env``.
+
+    Returns:
+        ``True`` if a non-empty token is present (or was written), else ``False``.
+    """
+    resolved = _resolve_repo_file(env_path, repo_root=repo_root)
+    if not resolved.exists():
+        return False
+    env = parse_env_file(resolved)
+    if env.get("STACK_CONTROL_TOKEN", "").strip():
+        return True
+    if read_only:
+        _emit(
+            "Warning: STACK_CONTROL_TOKEN is missing in .env "
+            "(will be auto-generated automatically on next start)."
+        )
+        return False
+    set_env_value(resolved, "STACK_CONTROL_TOKEN", secrets.token_hex(32), repo_root=repo_root)
+    _emit("Generated and saved STACK_CONTROL_TOKEN in .env (value hidden).")
+    return True
+
+
+def generate_dashboard_config(
+    *,
+    environment: str = "private",
+    env_path: Path | str = ".env",
+    output_path: Path | str = "dashboard/config.json",
+    repo_root: Path | None = None,
+) -> Path:
+    """
+    Write ``dashboard/config.json`` using proper JSON serialization.
+
+    In ``public`` mode, omits ``stack_profile``, commented-out Caddy services,
+    and unset/port-only fallback values so internal topology is not leaked.
+
+    Args:
+        environment: Target deployment environment (``private`` or ``public``).
+        env_path: Path to root ``.env``.
+        output_path: Destination JSON file served at ``/config.json``.
+        repo_root: Allowed repository root directory.
+
+    Returns:
+        Resolved path to the generated ``config.json`` file.
+    """
+    env_file = _resolve_repo_file(env_path, repo_root=repo_root)
+    target = _resolve_repo_file(output_path, repo_root=repo_root)
+    env = parse_env_file(env_file) if env_file.exists() else {}
+
+    payload: dict[str, str] = {}
+    for json_key, env_key in DASHBOARD_CONFIG_MAP:
+        raw_value = env.get(env_key, "").strip()
+        if environment == "public":
+            if json_key in COMMENTED_CADDY_DASHBOARD_KEYS:
+                continue
+            if not raw_value or raw_value.startswith(":"):
+                continue
+        payload[json_key] = raw_value
+
+    if environment != "public":
+        payload["stack_profile"] = env.get("STACK_PROFILE", "").strip()
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        temp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
+        temp_path.replace(target)
+    finally:
+        if temp_path.exists():
+            with contextlib.suppress(OSError):
+                temp_path.unlink()
+    _emit(
+        f"Generated {target.relative_to((REPO_ROOT if repo_root is None else Path(repo_root)).resolve())} ({environment} mode)."
+    )
+    return target
 
 
 def get_bifrost_otel_enabled(
@@ -721,12 +916,14 @@ def apply_bifrost_langfuse_config(
     environment: str = "private",
     env_path: Path | str = ".env",
     config_path: Path | str = "bifrost/config.json",
+    base_config_path: Path | str = "bifrost/config.base.json",
     recreate_container: bool = True,
+    strict: bool = True,
     dry_run: bool = False,
     repo_root: Path | None = None,
 ) -> int:
     """
-    Sync ``bifrost/config.json`` OTel state with raw Langfuse v4 keys in ``.env``.
+    Generate ``bifrost/config.json`` if needed and sync OTel state with Langfuse v4 keys.
 
     When ``recreate_container`` is ``True`` and Docker/``bifrost`` are available,
     recreates only the ``bifrost`` container so updated environment variables and
@@ -735,8 +932,10 @@ def apply_bifrost_langfuse_config(
     Args:
         environment: Target deployment environment (``private`` or ``public``).
         env_path: Path to root ``.env``.
-        config_path: Path to ``bifrost/config.json``.
+        config_path: Path to runtime ``bifrost/config.json``.
+        base_config_path: Path to tracked ``bifrost/config.base.json``.
         recreate_container: Recreate ``bifrost`` if running after syncing config.
+        strict: When ``False``, warn on invalid key pairs and keep OTel disabled instead of aborting.
         dry_run: Preview actions without modifying files or containers.
         repo_root: Allowed repository root directory.
 
@@ -765,12 +964,27 @@ def apply_bifrost_langfuse_config(
     secret_key = env.get("BIFROST_LANGFUSE_SECRET_KEY", "").strip()
     key_error = validate_langfuse_key_pair(public_key, secret_key)
     if key_error:
-        _emit_error(f"Error: {key_error}")
-        return 1
+        if strict:
+            _emit_error(f"Error: {key_error}")
+            return 1
+        _emit(f"Warning: {key_error} Keeping Bifrost OTel disabled for this start.")
+        desired_enabled = False
+    else:
+        desired_enabled = bool(public_key and secret_key)
 
-    desired_enabled = bool(public_key and secret_key)
-    if not config_file.exists() and not recreate_container:
-        return 0
+    if not config_file.exists():
+        try:
+            base_file = _resolve_repo_file(base_config_path, repo_root=repo_root)
+        except ValueError as exc:
+            _emit_error(f"Error: {exc}")
+            return 1
+        if base_file.exists():
+            if dry_run:
+                _emit(f"[dry-run] Would create {config_file.name} from {base_file.name}.")
+                return 0
+            ensure_bifrost_config(config_file, base_file, repo_root=repo_root)
+        elif not recreate_container:
+            return 0
 
     try:
         changed = set_bifrost_otel_enabled(
@@ -817,7 +1031,7 @@ def apply_bifrost_langfuse_config(
         )
         return 0
 
-    run_command(recreate_cmd)
+    run_command(recreate_cmd, cwd=REPO_ROOT if repo_root is None else Path(repo_root))
     if desired_enabled and not _is_container_running("langfuse-web"):
         _emit(
             "Tip: langfuse-web is not currently running. "
@@ -906,7 +1120,27 @@ def generate_env_secrets() -> dict[str, str]:
         "LOGFLARE_PRIVATE_ACCESS_TOKEN": secrets.token_hex(24),
         "S3_PROTOCOL_ACCESS_KEY_ID": secrets.token_hex(16),
         "S3_PROTOCOL_ACCESS_KEY_SECRET": secrets.token_hex(32),
+        "STACK_CONTROL_TOKEN": secrets.token_hex(32),
     }
+
+
+def _find_existing_docker_volumes() -> list[str]:
+    """Return existing ``localai_*`` data volumes if Docker is reachable."""
+    try:
+        result = subprocess.run(
+            ["docker", "volume", "ls", "--format", "{{.Name}}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=10,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    existing = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    return [name for name in EXISTING_DATA_VOLUME_HINTS if name in existing]
 
 
 def find_initialized_data_dirs(repo_root: Path | str = ".") -> list[Path]:
@@ -971,11 +1205,19 @@ def init_env_file(
         )
         sys.exit(1)
 
+    existing_volumes = _find_existing_docker_volumes()
+    if existing_volumes:
+        _emit(
+            "Warning: Detected existing Docker named volume(s): "
+            + ", ".join(existing_volumes)
+            + ". Generating new immutable secrets will break decryption/auth for existing data."
+        )
+
     generated = generate_env_secrets()
     updated_lines: list[str] = []
     populated_keys: list[str] = []
 
-    with template_file.open(encoding="utf-8") as handle:
+    with template_file.open(encoding="utf-8-sig") as handle:
         for raw_line in handle:
             line = raw_line.rstrip("\r\n")
             stripped = line.strip()
@@ -988,6 +1230,7 @@ def init_env_file(
             updated_lines.append(line)
 
     output_file.write_text("\n".join(updated_lines) + "\n", encoding="utf-8", newline="\n")
+    _chmod_owner_only(output_file)
     _emit(
         f"Created {output_file.name} from {template_file.name} with "
         f"{len(populated_keys)} generated secret(s) and paired Supabase HS256 JWTs."
@@ -1032,12 +1275,13 @@ def validate_env_file(environment: str = "private", env_path: Path | str = ".env
         sys.exit(1)
 
     pg_password = env.get("POSTGRES_PASSWORD", "")
-    bad_chars = [char for char in "@%:/" if char in pg_password]
+    bad_chars = [char for char in "@%:/$?#& \t" if char in pg_password]
     if bad_chars:
+        rendered_chars = ", ".join(repr(c) for c in bad_chars)
         _emit_error(
-            f"Error: POSTGRES_PASSWORD in .env contains unsupported URI characters "
-            f"({', '.join(bad_chars)}). Remove @, %, :, and / to avoid breaking DATABASE_URL "
-            "parsing across Langfuse, Supavisor, and n8n."
+            f"Error: POSTGRES_PASSWORD in .env contains unsupported URI/interpolation characters "
+            f"({rendered_chars}). Use hex or alphanumeric characters to avoid breaking "
+            "DATABASE_URL parsing and Compose interpolation."
         )
         sys.exit(1)
 
@@ -1096,17 +1340,25 @@ def validate_env_file(environment: str = "private", env_path: Path | str = ".env
         )
 
     if environment == "public":
-        if env.get("LANGFLOW_AUTO_LOGIN", "true").lower() != "false":
+        if env.get("LANGFLOW_AUTO_LOGIN", "false").lower() != "false":
             _emit(
-                "Warning: LANGFLOW_AUTO_LOGIN is not set to 'false' in .env; "
+                "Warning: LANGFLOW_AUTO_LOGIN is set to true in .env; "
                 "Langflow will be exposed without authentication in --environment public."
             )
+        for lf_key in ("LANGFLOW_SUPERUSER", "LANGFLOW_SUPERUSER_PASSWORD", "LANGFLOW_SECRET_KEY"):
+            if not env.get(lf_key, "").strip():
+                _emit(
+                    f"Warning: {lf_key} is empty in .env; configure it before exposing Langflow "
+                    "in --environment public."
+                )
         nextauth_url = env.get("NEXTAUTH_URL", "http://localhost:3000")
         if nextauth_url.startswith(("http://localhost", "http://127.0.0.1")):
             _emit(
                 "Warning: NEXTAUTH_URL in .env still points to localhost; set it to your public "
                 "Langfuse URL (e.g., https://langfuse.yourdomain.com) for --environment public."
             )
+        elif not nextauth_url.startswith("https://"):
+            _emit("Warning: NEXTAUTH_URL in .env should use https:// in --environment public.")
         hostnames_set = any(env.get(key) for key in PUBLIC_HOSTNAME_KEYS)
         email = env.get("LETSENCRYPT_EMAIL", "internal")
         if hostnames_set and (email == "internal" or "@" not in email):
@@ -1116,22 +1368,44 @@ def validate_env_file(environment: str = "private", env_path: Path | str = ".env
             )
 
 
-def clone_supabase_repo(update_supabase: bool = False) -> None:
+def _rmtree_remove_readonly(
+    func: Callable[..., object],
+    path: str,
+    _exc: BaseException,
+) -> None:
+    """Clear read-only attributes (e.g. Windows ``.git/objects/pack/*``) and retry unlink."""
+    Path(path).chmod(stat.S_IWRITE)
+    func(path)
+
+
+def clone_supabase_repo(update_supabase: bool = False, *, repo_root: Path | None = None) -> None:
     """
     Clone the Supabase repository using sparse checkout if not already present.
 
-    Only pulls upstream changes when ``--update-supabase`` is explicitly passed.
+    Refuses to delete an incomplete ``supabase/`` directory if initialized Postgres
+    data already exists under ``supabase/docker/volumes/db/data``. Only pulls
+    upstream changes when ``--update-supabase`` is explicitly passed.
 
     Args:
         update_supabase: When ``True``, reset ``pooler.exs`` and run ``git pull``.
+        repo_root: Optional repository root directory (defaults to ``REPO_ROOT``).
     """
-    supabase_dir = Path("supabase")
+    base = REPO_ROOT if repo_root is None else Path(repo_root).resolve()
+    supabase_dir = base / "supabase"
     compose_path = supabase_dir / "docker" / "docker-compose.yml"
+    db_data_dir = supabase_dir / "docker" / "volumes" / "db" / "data"
 
     if not compose_path.exists():
         if supabase_dir.exists():
+            if db_data_dir.is_dir() and any(db_data_dir.iterdir()):
+                _emit_error(
+                    f"Error: {compose_path} is missing, but initialized Postgres data exists "
+                    f"at {db_data_dir}. Refusing to delete supabase/; restore the checkout "
+                    "manually to protect your database."
+                )
+                sys.exit(1)
             _emit("Incomplete Supabase checkout detected; cleaning up before re-cloning...")
-            shutil.rmtree(supabase_dir)
+            shutil.rmtree(supabase_dir, onexc=_rmtree_remove_readonly)
 
         _emit("Cloning the Supabase repository...")
         run_command(
@@ -1141,7 +1415,8 @@ def clone_supabase_repo(update_supabase: bool = False) -> None:
                 "--filter=blob:none",
                 "--no-checkout",
                 "https://github.com/supabase/supabase.git",
-            ]
+            ],
+            cwd=base,
         )
         run_command(["git", "sparse-checkout", "init", "--cone"], cwd=supabase_dir)
         run_command(["git", "sparse-checkout", "set", "docker"], cwd=supabase_dir)
@@ -1149,7 +1424,7 @@ def clone_supabase_repo(update_supabase: bool = False) -> None:
     elif update_supabase:
         _emit("Updating Supabase repository (--update-supabase)...")
         pooler_rel = Path("docker") / "volumes" / "pooler" / "pooler.exs"
-        run_command(["git", "checkout", "--", str(pooler_rel)], cwd=supabase_dir, check=False)
+        run_command(["git", "checkout", "--", pooler_rel.as_posix()], cwd=supabase_dir, check=False)
         run_command(["git", "pull"], cwd=supabase_dir)
     else:
         _emit(
@@ -1164,7 +1439,7 @@ def fix_windows_line_endings() -> None:
     if platform.system() != "Windows":
         return
 
-    targets = (Path("supabase") / "docker" / "volumes" / "pooler" / "pooler.exs",)
+    targets = (REPO_ROOT / "supabase" / "docker" / "volumes" / "pooler" / "pooler.exs",)
     for target_path in targets:
         if not target_path.exists():
             continue
@@ -1268,7 +1543,7 @@ def prepare_supabase_env(
     ]
     written_keys: list[str] = []
 
-    with root_env.open(encoding="utf-8") as handle:
+    with root_env.open(encoding="utf-8-sig") as handle:
         for raw_line in handle:
             stripped = raw_line.strip()
             if not stripped or stripped.startswith("#") or "=" not in stripped:
@@ -1280,7 +1555,15 @@ def prepare_supabase_env(
 
     target_env = target_dir / ".env"
     _emit(f"Writing scoped Supabase env ({len(written_keys)} keys) to {target_env}...")
-    target_env.write_text("\n".join(lines_out) + "\n", encoding="utf-8")
+    temp_path = target_env.with_name(f".{target_env.name}.{os.getpid()}.tmp")
+    try:
+        temp_path.write_text("\n".join(lines_out) + "\n", encoding="utf-8", newline="\n")
+        _chmod_owner_only(temp_path)
+        temp_path.replace(target_env)
+    finally:
+        if temp_path.exists():
+            with contextlib.suppress(OSError):
+                temp_path.unlink()
     return written_keys
 
 
@@ -1309,20 +1592,20 @@ def pull_images(profile: str | None = None, environment: str | None = None) -> N
     """
     _emit("Pulling latest container images for project 'localai'...")
     cmd = [*_build_compose_base_cmd(profile, environment), "pull"]
-    run_command(cmd)
+    run_command(cmd, cwd=REPO_ROOT)
 
 
 def stop_existing_containers(profile: str | None = None, environment: str | None = None) -> None:
     """
-    Stop and remove existing containers for the unified project ``localai``.
+    Stop and remove existing containers (including orphans) for the unified project ``localai``.
 
     Args:
         profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
         environment: Deployment environment (``private`` or ``public``).
     """
     _emit("Stopping and removing existing containers for the unified project 'localai'...")
-    cmd = [*_build_compose_base_cmd(profile, environment), "down"]
-    run_command(cmd)
+    cmd = [*_build_compose_base_cmd(profile, environment), "down", "--remove-orphans"]
+    run_command(cmd, cwd=REPO_ROOT)
 
 
 def start_local_ai(profile: str | None = None, environment: str | None = None) -> None:
@@ -1330,16 +1613,16 @@ def start_local_ai(profile: str | None = None, environment: str | None = None) -
     Start the unified Supabase and local AI stack in a single Compose pass.
 
     Compose enforces health-based ordering (``db`` -> Supabase/``n8n``, ``redis`` ->
-    ``searxng``/Langfuse, ``bifrost`` -> ``open-webui``) and applies environment port
-    overrides from the first moment containers bind.
+    ``searxng``/Langfuse) and applies environment port overrides from the first
+    moment containers bind.
 
     Args:
         profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
         environment: Deployment environment (``private`` or ``public``).
     """
     _emit("Starting unified localai stack (Supabase + local AI services)...")
-    cmd = [*_build_compose_base_cmd(profile, environment), "up", "-d"]
-    run_command(cmd)
+    cmd = [*_build_compose_base_cmd(profile, environment), "up", "-d", "--remove-orphans"]
+    run_command(cmd, cwd=REPO_ROOT)
 
 
 def generate_searxng_secret_key(check_only: bool = False) -> None:
@@ -1351,8 +1634,8 @@ def generate_searxng_secret_key(check_only: bool = False) -> None:
     """
     _emit("Checking SearXNG settings...")
 
-    settings_path = Path("searxng") / "settings.yml"
-    settings_base_path = Path("searxng") / "settings-base.yml"
+    settings_path = REPO_ROOT / "searxng" / "settings.yml"
+    settings_base_path = REPO_ROOT / "searxng" / "settings-base.yml"
 
     if not settings_base_path.exists():
         _emit(f"Warning: SearXNG base settings file not found at {settings_base_path}")
@@ -1408,17 +1691,30 @@ def run_preflight_checks(environment: str = "private") -> None:
     _emit("Running preflight prerequisite checks (--check)...")
     hard_error = False
 
-    validate_env_file(environment=environment)
-    check_supabase_env_sync()
+    env_file = REPO_ROOT / ".env"
+    validate_env_file(environment=environment, env_path=env_file)
+    ensure_stack_control_token(env_file, repo_root=REPO_ROOT, read_only=True)
+    check_supabase_env_sync(
+        env_path=env_file,
+        supabase_example_path=REPO_ROOT / "supabase" / "docker" / ".env.example",
+    )
+    ensure_bifrost_config(
+        REPO_ROOT / "bifrost" / "config.json",
+        REPO_ROOT / "bifrost" / "config.base.json",
+        repo_root=REPO_ROOT,
+        check_only=True,
+    )
     generate_searxng_secret_key(check_only=True)
 
-    env = parse_env_file(".env")
+    env = parse_env_file(env_file)
     bifrost_pub = env.get("BIFROST_LANGFUSE_PUBLIC_KEY", "").strip()
     bifrost_sec = env.get("BIFROST_LANGFUSE_SECRET_KEY", "").strip()
     bifrost_keys_valid = bool(bifrost_pub and bifrost_sec) and (
         validate_langfuse_key_pair(bifrost_pub, bifrost_sec) is None
     )
-    otel_enabled = get_bifrost_otel_enabled()
+    otel_enabled = get_bifrost_otel_enabled(
+        REPO_ROOT / "bifrost" / "config.json", repo_root=REPO_ROOT
+    )
     if otel_enabled is True and not bifrost_keys_valid:
         _emit(
             "Warning: bifrost/config.json has otel.enabled=true, but valid "
@@ -1432,7 +1728,9 @@ def run_preflight_checks(environment: str = "private") -> None:
             "Run 'python start_services.py --apply-langfuse' to enable Bifrost OTel."
         )
 
-    collector_url = get_bifrost_otel_collector_url()
+    collector_url = get_bifrost_otel_collector_url(
+        REPO_ROOT / "bifrost" / "config.json", repo_root=REPO_ROOT
+    )
     if collector_url and _normalize_langfuse_otel_collector_url(collector_url) != collector_url:
         _emit(
             "Warning: bifrost/config.json has otel.config.collector_url missing '/v1/traces' "
@@ -1454,37 +1752,44 @@ def run_preflight_checks(environment: str = "private") -> None:
         hard_error = True
 
     compose_cmd = get_compose_cmd()
-    compose_check = subprocess.run(
-        [*compose_cmd, "version"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        timeout=15,
-    )
-    if compose_check.returncode == 0:
-        _emit(f"Compose CLI ready ({' '.join(compose_cmd)}): {compose_check.stdout.strip()}")
-    else:
-        _emit_error(f"Error: Compose CLI unavailable ({' '.join(compose_cmd)}).")
-        hard_error = True
-
-    if docker_path:
-        daemon_check = subprocess.run(
-            ["docker", "info"],
+    try:
+        compose_check = subprocess.run(
+            [*compose_cmd, "version"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=False,
             timeout=15,
         )
-        if daemon_check.returncode == 0:
-            _emit("Docker daemon is running and reachable.")
+        if compose_check.returncode == 0:
+            _emit(f"Compose CLI ready ({' '.join(compose_cmd)}): {compose_check.stdout.strip()}")
         else:
-            _emit(
-                "Warning: Docker daemon is not running yet (start Docker Desktop before launching containers)."
-            )
+            _emit_error(f"Error: Compose CLI unavailable ({' '.join(compose_cmd)}).")
+            hard_error = True
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        _emit_error(f"Error: Compose CLI check failed ({' '.join(compose_cmd)}): {exc}")
+        hard_error = True
 
-    supabase_compose = Path("supabase") / "docker" / "docker-compose.yml"
+    if docker_path:
+        try:
+            daemon_check = subprocess.run(
+                ["docker", "info"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                timeout=15,
+            )
+            if daemon_check.returncode == 0:
+                _emit("Docker daemon is running and reachable.")
+            else:
+                _emit(
+                    "Warning: Docker daemon is not running yet (start Docker Desktop before launching containers)."
+                )
+        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+            _emit(f"Warning: Docker daemon check timed out or failed: {exc}")
+
+    supabase_compose = REPO_ROOT / "supabase" / "docker" / "docker-compose.yml"
     if supabase_compose.exists():
         _emit(f"Supabase checkout present: {supabase_compose}")
     else:
@@ -1594,7 +1899,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.init_env:
-        init_env_file()
+        init_env_file(
+            template_path=REPO_ROOT / ".env.example",
+            output_path=REPO_ROOT / ".env",
+        )
         if not args.check:
             next_profile = args.profile or "<cpu|gpu-nvidia|gpu-amd|none>"
             _emit(
@@ -1606,14 +1914,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply_langfuse:
         return apply_bifrost_langfuse_config(
             environment=args.environment,
+            env_path=REPO_ROOT / ".env",
+            config_path=REPO_ROOT / "bifrost" / "config.json",
+            base_config_path=REPO_ROOT / "bifrost" / "config.base.json",
             recreate_container=True,
+            strict=True,
             dry_run=args.dry_run,
+            repo_root=REPO_ROOT,
         )
 
+    env_file = REPO_ROOT / ".env"
     if args.check:
         resolved_profile, profile_source = resolve_and_sync_stack_profile(
             args.profile,
-            env_path=".env",
+            env_path=env_file,
             read_only=True,
         )
         if resolved_profile:
@@ -1621,23 +1935,38 @@ def main(argv: list[str] | None = None) -> int:
         run_preflight_checks(environment=args.environment)
         return 0
 
-    validate_env_file(environment=args.environment)
+    validate_env_file(environment=args.environment, env_path=env_file)
+    ensure_stack_control_token(env_file, repo_root=REPO_ROOT, read_only=False)
     profile, profile_source = resolve_and_sync_stack_profile(
         args.profile,
-        env_path=".env",
+        env_path=env_file,
         read_only=False,
     )
     _emit(f"Using stack profile: {profile} (source: {profile_source})")
     sync_status = apply_bifrost_langfuse_config(
         environment=args.environment,
+        env_path=env_file,
+        config_path=REPO_ROOT / "bifrost" / "config.json",
+        base_config_path=REPO_ROOT / "bifrost" / "config.base.json",
         recreate_container=False,
+        strict=False,
+        repo_root=REPO_ROOT,
     )
     if sync_status != 0:
         return sync_status
-    clone_supabase_repo(update_supabase=args.update_supabase)
+    clone_supabase_repo(update_supabase=args.update_supabase, repo_root=REPO_ROOT)
     fix_windows_line_endings()
-    check_supabase_env_sync()
-    prepare_supabase_env()
+    check_supabase_env_sync(
+        env_path=env_file,
+        supabase_example_path=REPO_ROOT / "supabase" / "docker" / ".env.example",
+    )
+    prepare_supabase_env(env_path=env_file, supabase_docker_dir=REPO_ROOT / "supabase" / "docker")
+    generate_dashboard_config(
+        environment=args.environment,
+        env_path=env_file,
+        output_path=REPO_ROOT / "dashboard" / "config.json",
+        repo_root=REPO_ROOT,
+    )
 
     generate_searxng_secret_key()
 
@@ -1648,7 +1977,7 @@ def main(argv: list[str] | None = None) -> int:
     start_local_ai(profile, args.environment)
     refresh_optional_services_state()
 
-    env = parse_env_file(".env")
+    env = parse_env_file(env_file)
     dashboard_host = env.get("DASHBOARD_HOSTNAME", "").strip()
     dashboard_port = env.get("DASHBOARD_PORT", "8090").strip() or "8090"
     if args.environment == "public" and dashboard_host:

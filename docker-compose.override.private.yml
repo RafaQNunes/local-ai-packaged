@@ -4,6 +4,8 @@ services:
       - 127.0.0.1:80:80/tcp
       - 127.0.0.1:443:443/tcp
       - 127.0.0.1:${DASHBOARD_PORT:-8090}:${DASHBOARD_PORT:-8090}
+    environment:
+      - STACK_CONTROL_TOKEN=${STACK_CONTROL_TOKEN:?Run start_services.py to initialize STACK_CONTROL_TOKEN}
     volumes:
       - ./caddy-addon/private-control.caddy:/etc/caddy/addons/dashboard-api/control.conf:ro
 
@@ -17,6 +19,8 @@ services:
       - 127.0.0.1:${POOLER_PROXY_PORT_TRANSACTION:-6543}:6543
 
   langflow:
+    environment:
+      - LANGFLOW_AUTO_LOGIN=${LANGFLOW_AUTO_LOGIN:-true}
     ports:
       - 127.0.0.1:7860:7860
 
@@ -29,6 +33,9 @@ services:
       - 127.0.0.1:4000:4000
 
   n8n:
+    environment:
+      # Enabled in private mode only to allow LocalFileTrigger and ExecuteCommand nodes (for /data/shared RAG workflows)
+      - NODES_EXCLUDE=[]
     ports:
       - 127.0.0.1:5678:5678
 
@@ -92,7 +99,7 @@ services:
       - 127.0.0.1:11434:11434
 
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:latest
+    image: tecnativa/docker-socket-proxy:${DOCKER_SOCKET_PROXY_VERSION:-lts}
     container_name: docker-socket-proxy
     restart: unless-stopped
     read_only: true
@@ -136,6 +143,7 @@ services:
     image: python:3.12-alpine
     container_name: stack-control
     restart: unless-stopped
+    user: "${STACK_CONTROL_UID:-1000}:${STACK_CONTROL_GID:-1000}"
     read_only: true
     tmpfs:
       - /tmp
@@ -152,6 +160,9 @@ services:
       - CONTROL_PORT=8095
       - RECONCILE_ON_START=true
       - OLLAMA_URL=http://ollama:11434
+      - STACK_CONTROL_TOKEN=${STACK_CONTROL_TOKEN:?Run start_services.py to initialize STACK_CONTROL_TOKEN}
+      - DASHBOARD_HOSTNAME=${DASHBOARD_HOSTNAME:-:${DASHBOARD_PORT:-8090}}
+      - DASHBOARD_PORT=${DASHBOARD_PORT:-8090}
     volumes:
       - ./manage_services.py:/app/manage_services.py:ro
       - ./dashboard/state:/state:rw

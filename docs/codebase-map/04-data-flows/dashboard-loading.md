@@ -1,65 +1,58 @@
 # Flow 4 — Dashboard Loading & Probes (`dashboard/`)
 
-Archetype strategy: **Static Frontend** (page boot → config & control fetch → state resolution → DOM render & user probes). Diagram embedded below.
+Archetype strategy: **Static Frontend** (page boot → generated config & live metrics fetch → state resolution → DOM render & auto-refresh).
 
 ```mermaid
 flowchart LR
-  LOAD["Browser loads dashboard/index.html + app.js"] --> REF["Render QUICK_COMMANDS & INTERNAL_DNS_ITEMS"]
+  LOAD["Browser loads dashboard/index.html + app.js"] --> REF["Render Quick Reference & Internal DNS"]
   LOAD --> CFG{"protocol === file:?"}
   CFG -->|"Yes"| OFFLINE["config={} · mode=local · controlAvailable=false"]
-  CFG -->|"No"| FETCH_CFG["GET /config.json (1500ms timeout)"]
+  CFG -->|"No"| FETCH_CFG["GET /config.json (generated dashboard/config.json, 1500ms)"]
   FETCH_CFG --> MODE{"Public hostname in config or window.location?"}
-  MODE -->|"Online"| RENDER["updateHeaderState() · renderOptionalControls() · renderServices()"]
-  MODE -->|"Local"| CTRL["GET /api/control/status (2500ms timeout)"]
-  CTRL --> RENDER
-  RENDER -->|"Click Check Status"| PROBE["Parallel no-cors fetch (2200ms) → Reachable / Unreachable"]
-  RENDER -->|"Click Start/Stop/Sync"| POST["POST /api/control/* (120000ms) → update state & toast"]
+  MODE -->|"Online"| RENDER["updateHeaderState() · renderServices()"]
+  MODE -->|"Local"| METRICS["GET /api/control/metrics (fallback: read-only /status)"]
+  METRICS --> RENDER
+  RENDER -->|"Click Refresh (no control)"| PROBE["Parallel no-cors fetch (2200ms) → Reachable / Unreachable"]
+  RENDER -->|"Click Start/Stop/Sync"| POST["POST /api/control/* + X-MyHub-Control: 1<br/>(120s group / 300s all)"]
 ```
 
 ## Trigger
 
 - Browser navigates to `http://localhost:8090` (private), `https://<DASHBOARD_HOSTNAME>` (public), or opens `dashboard/index.html` directly via `file://`.
-- User clicks **Local/Online**, **Check Status**, **Filter**, **Copy**, or Optional Services buttons (`dashboard/app.js:968-1018`).
+- User clicks **Local/Online**, **Refresh**, **Filter**, **Copy**, or inline card **Start / Stop** and batch controls.
 
-## Path — CONFIRMED unless labelled
+## Path — CONFIRMED
 
-1. `init()` (`dashboard/app.js:968-1018`) renders static `QUICK_COMMANDS` (`160-198`) and `INTERNAL_DNS_ITEMS` (`200-208`, including `http://bifrost:4000/v1`) and binds event listeners.
-2. `loadConfig()` (`286-316`) skips fetch on `file://`; otherwise calls `GET /config.json` (`cache: "no-store"`, `1500ms` abort timeout).
-3. Mode auto-detection (`1007-1008`): sets `state.mode = "online"` if `hasAnyPublicConfig(state.config)` (`PUBLIC_CONFIG_KEYS` at `210-221`, checking non-loopback, non-`:port`, non-`{$...}`) or `isBrowserOnPublicHost()`; else `"local"`.
-4. If `state.mode === "local"`, `init()` calls `loadMetrics()` (`GET /api/control/metrics`, falling back to `GET /api/control/status` if metrics fail). Metrics provide container state, CPU%, RAM (`usage - inactive_file`), Ollama VRAM (`/api/ps`), `detected_profile`, and group `in_sync` status without mutating `services-state.json`.
-5. `renderServices()` renders a **unified single card per service** across 3 sections (`AI & Agents`, `Data & Search`, `Observability & Storage`), embedding status, clickable title/URL, internal DNS, live RAM/CPU/container bar, saved state, impact note, and inline **Start / Stop** buttons for all 7 optional groups (`Core` / `Protected core` pill for protected services). There is no duplicate "Optional Services" card grid.
-6. **Auto-refresh & theme**: chained `setTimeout` ticker supports `15s / 30s / 60s / Off` (default `30s`, stored in `localStorage["myhub.refreshInterval"]`), pauses when `document.hidden` is true, and refreshes immediately on returning to the tab. Light/dark toggle persists in `localStorage["myhub.theme"]` (`data-theme="light"` on `<html>`).
-7. **Quick Reference**: `buildQuickCommands()` omits `--profile` on `start_services.py` commands (`.env` `STACK_PROFILE` governs) and injects `stack_profile` into `docker compose ... down`.
-7. **On-demand reachability** (`checkAllStatuses()`, `668-720`): fires parallel `fetch(url, { mode: "no-cors", cache: "no-store" })` (`probeUrl()`, `651-666`, `2200ms` timeout) using `probeUrl` (e.g. `http://localhost:4000/health` for Bifrost, `http://localhost:6333/healthz` for Qdrant, `http://localhost:9010/minio/health/live` for MinIO) or `probePath` (`n8n` `/healthz`).
-8. **Control mutations** (`runControlAction()`, `914-953`): sends `POST /api/control/*` with a `120000ms` timeout, locks all control buttons while `state.controlBusy` is true, updates `state.controlState`, re-renders, and shows a `2000ms` toast (`571-580`).
+1. `init()` binds listeners, applies saved theme (`localStorage["myhub.theme"]`), and renders static `INTERNAL_DNS_ITEMS`.
+2. `loadConfig()` skips fetch on `file://`; otherwise calls `GET /config.json` (`cache: "no-store"`, `1500ms` timeout), served from generated `dashboard/config.json` (escaped JSON; `stack_profile` and commented/unset services omitted in public mode).
+3. Mode auto-detection sets `state.mode = "online"` if `hasAnyPublicConfig(state.config)` or `isBrowserOnPublicHost()`; else `"local"`.
+4. In `local` mode, `init()` calls `loadMetrics()` (`GET /api/control/metrics`), falling back to read-only `GET /api/control/status` if metrics fail. Neither endpoint mutates `services-state.json`.
+5. `renderServices()` renders a **unified single card per service** across 3 sections (`AI & Agents`, `Data & Search`, `Observability & Storage`), preserving keyboard focus across refreshes via `data-toggle-group` and adding contextual `aria-label`s to Start/Stop buttons.
+6. **Auto-refresh & backoff**: chained `setTimeout` ticker supports `15s / 30s / 60s / Off` (`localStorage["myhub.refreshInterval"]`), pauses when `document.hidden` or `state.checking`, clamps displayed countdown to `>= 0`, and backs off exponentially up to `60s` on metrics failure (showing `stale · retry in Xs`).
+7. **On-demand probes**: without `stack-control`, `refreshAll()` runs parallel `no-cors` `fetch()` probes (`2200ms` timeout) and labels responsive endpoints **`Reachable`** (never `Running`, because opaque responses cannot distinguish HTTP 200 from 4xx/5xx).
+8. **Control mutations**: `runControlAction()` sends `POST /api/control/*` with header `X-MyHub-Control: 1` (`120s` timeout for single groups, `300s` for `all`), locks buttons while `state.controlBusy`, refreshes metrics, and displays a toast.
 
 ## Data touched
 
 | Value | Where stored | Written by |
 | :--- | :--- | :--- |
-| UI `state` (`mode`, `config`, `filter`, `statuses`, `controlState`, `controlBusy`) | In-memory JS object (`dashboard/app.js:234-245`) | `loadConfig()`, `loadOptionalControlStatus()`, `checkAllStatuses()`, `runControlAction()`, `setMode()` |
-| Rendered DOM cards & badges | Browser DOM (`dashboard/index.html`) | `renderServices()`, `renderOptionalControls()`, `updateHeaderState()` |
+| UI `state` (`mode`, `config`, `filter`, `statuses`, `metrics`, `metricsFailed`, `metricsBackoff`, `controlState`, `controlBusy`) | In-memory JS object (`dashboard/app.js`) | `loadConfig()`, `loadMetrics()`, `loadOptionalControlStatus()`, `refreshAll()`, `runControlAction()`, `setMode()` |
+| Theme & refresh interval | `localStorage` (`myhub.theme`, `myhub.refreshInterval`) | `toggleTheme()`, interval `<select>` handler |
 
-## Failure modes — CONFIRMED from code, not observed
+## Failure modes — CONFIRMED from code
 
 | Failure | What the code does | What the user sees |
 | :--- | :--- | :--- |
-| `/config.json` fails, non-200, or exceeds `1500ms` | Caught (`318-320`); sets `config={}`, `configSource="offline fallback"` | Falls back silently to Local URLs |
-| `/api/control/status` returns 404/error or exceeds `2500ms` (e.g. public mode) | Caught (`906-908`); `controlAvailable=false` | Optional Services panel stays `hidden` |
-| `POST /api/control/*` fails or exceeds `120s` | Caught (`932-944`); unlocks buttons in `finally` | Toast shows API error or `"Control request failed or timed out"` |
-| `no-cors` probe returns HTTP 4xx/5xx | `fetch` still resolves opaque response (`648-653`) | Marked `Reachable` (cannot distinguish HTTP 500 from 200) |
-| Clipboard API unavailable (insecure origin / `file://`) | Falls back to hidden `<textarea>` + `execCommand("copy")` (`593-610`) | Toast `"Copied to clipboard"` or `"Copy failed"` |
+| `/config.json` missing/non-200/timeout | Caught; falls back to `config={}` | Local default URLs |
+| `/api/control/metrics` fails | Exponential backoff (up to `60s`), `metricsFailed=true` | Header shows `stale · retry in Xs` (no 1s retry storm or negative countdown) |
+| Manual **Refresh** clicked while poll in flight | `loadMetrics()` returns `"skipped"` | `"Refresh already in progress…"` (no false failure message) |
+| `POST /api/control/*` fails or times out | Caught; unlocks buttons in `finally` | Toast shows API error or timeout message |
+| `no-cors` probe returns HTTP 4xx/5xx | Opaque response resolves | Labeled `Reachable` |
 
 ## What is NOT in this flow
 
-- Does **not** persist `state.mode` or filter text to `localStorage` or URL params (resets on reload).
-- Does **not** poll container status automatically (manual **Check Status** or **Sync** only).
-- Does **not** read `/state/services-state.json` directly (even though `Caddyfile:14-18` exposes `/state/*`); it always reads `/api/control/status`.
-
-## Observations — INFERRED, not verified at runtime
-
-- Service catalog in `dashboard/app.js:26-158` is hardcoded; adding/renaming a service in `docker-compose.yml` requires matching updates in `app.js` and `Caddyfile`.
-- `dashboard/index.html:79` footer note still says "Shared `redis` stays running for SearXNG and n8n", although `n8n` does not configure Redis.
+- Does **not** persist `state.mode` or filter text across reloads.
+- Does **not** read `/state/services-state.json` directly (Caddy no longer serves `/state/*`).
 
 ## Where the trace stops
 
