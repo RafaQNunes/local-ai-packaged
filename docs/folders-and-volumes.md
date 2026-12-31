@@ -50,6 +50,8 @@ h:\MyHub\
 
 ### User Data, Backups, State & Generated Runtime (`${DATA_DIR:-./data}`)
 
+> **`DATA_DIR` rules** (precedence: env var > `.env` > `./data`): relative paths must stay inside the repo (only `data/` is gitignored); absolute paths (e.g., `D:/localai-data` or `/mnt/data/localai`) are supported for external drives; `~` and symlinks/junctions are rejected. `DATA_DIR` does **not** relocate Docker named volumes or `supabase/docker/volumes/`. Full setup notes: [setup-tutorial.md → Host Storage Root (`DATA_DIR`)](./setup-tutorial.md#host-storage-root-data_dir).
+
 | Host folder / file | Container → internal path | Mode | Shared? | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `${DATA_DIR}/shared/` | `n8n` → `/data/shared` *(+ future containers below)* | `rw` | Ready for multi-container sharing | User & cross-container hub: `inbox/`, `media/`, `projects/`, `vault/`. |
@@ -111,28 +113,12 @@ h:\MyHub\
 
 | Database | Purpose |
 | :--- | :--- |
-| `postgres` | Primary DB: `public` (n8n + PostgREST), `auth`, `storage`, `realtime`/`_realtime`, `net`, `supabase_functions`, `vault` (key in `db-config`). |
+| `postgres` | Primary DB: `public` (n8n by default + PostgREST), `auth`, `storage`, `realtime`/`_realtime`, `net`, `supabase_functions`, `vault` (key in `db-config`). |
 | `_supabase` | Supavisor (pooler) internal metadata. |
 
 ---
 
-## 5. Future Container Storage Guide (WSL2 Rules)
-
-When adding **ComfyUI**, **OpenCode**, **T3 Code**, or **Obsidian**, follow the hybrid WSL2 rule:
-
-- **Host bind mount** (`${DATA_DIR}/shared/*` or optional `.env` override): files you browse, edit, sync, or share across containers.
-- **Docker named volume** (WSL2 `ext4`): databases, Python venvs, node_modules caches, and large `.safetensors` / ML weights (NTFS bind mounts heavily slow down random/mmap I/O).
-
-| Future Service | Host Bind Mount (default / `.env` override) | Docker Named Volume (`ext4`) |
-| :--- | :--- | :--- |
-| **ComfyUI** | `${COMFYUI_DATA_DIR:-${DATA_DIR:-./data}/shared/media}` → `/app/input`, `/app/output`, `/app/user/default/workflows` | `comfyui_models:/app/models`, `comfyui_custom_nodes:/app/custom_nodes` |
-| **OpenCode** | `${PROJECTS_DIR:-${DATA_DIR:-./data}/shared/projects}` → `/workspace` | `opencode_state` (tool config/cache if needed) |
-| **T3 Code** | `${PROJECTS_DIR:-${DATA_DIR:-./data}/shared/projects}` → `/workspace` | `t3code_state` (tool config/cache if needed) |
-| **Obsidian** | `${OBSIDIAN_VAULT_DIR:-${DATA_DIR:-./data}/shared/vault}` → `/vault` | `obsidian_config` (app config/UI state) |
-
----
-
-## 6. Shared Mounts Summary
+## 5. Shared Mounts Summary
 
 ```mermaid
 flowchart LR
@@ -147,16 +133,3 @@ flowchart LR
   ol[("ollama_storage")] --> ollama
   ol --> pull[ollama-pull-llama]
 ```
-
-## 7. Resolved Cleanup & Remaining Notes
-
-- **Resolved (`2026-12-31`)**:
-  - Moved `dashboard/state/` → `data/state/` and `dashboard/config.json` → `data/runtime/dashboard/config.json`; Caddy no longer has any mount covering `state/` (`GET /state/services-state.json` returns `404`).
-  - Untracked `bifrost/config.json` and `dashboard/state/.services-state.json.lock`; consolidated `.gitignore` around `data/`.
-  - Migrated `neo4j/data/` (83 files, ~516 MB) and `neo4j/logs/` (5 files, ~4.1 MB) to Docker named volumes `localai_neo4j_data` / `localai_neo4j_logs` owned by `7474:7474`.
-  - Moved unmounted `bifrost/datasheet.json` and `bifrost/model-parameters.json` to `archive/bifrost/`.
-  - Consolidated all tracked configs under `config/` (`caddy/`, `bifrost/`, `searxng/`, `langfuse/clickhouse/`).
-- **Still worth periodic review**:
-  - `ollama_storage` uses ~83.8 GB (including `Qwen4-35B-A3B` ~36 GB).
-  - Unused anonymous volumes (`0 B`) from prior recreations can be inspected/pruned when Docker is idle.
-  - Note: custom Neo4j `config/` or `plugins/` bind mounts were removed with the volume migration; mount `${DATA_DIR}/services/neo4j/plugins:/plugins` only if installing custom plugins like APOC/GDS.

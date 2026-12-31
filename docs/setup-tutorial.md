@@ -89,12 +89,14 @@ Open `$env:USERPROFILE\.wslconfig` (e.g. `C:\Users\<username>\.wslconfig`) and a
 - **First run without `--profile`**: in an interactive terminal, `start_services.py` asks you to pick one of the four profiles below and saves it to `.env`.
 - **Subsequent runs**: simply run `python start_services.py` (no flag needed). If you pass a different `--profile`, `start_services.py` asks for confirmation before updating `.env`; answering **No** cancels the entire run.
 
-| Profile Flag | When to Use | Ollama Behavior |
+Hardware profile GPU `--profile` options:
+
+| Profile | When to Use | Ollama Behavior |
 | :--- | :--- | :--- |
-| `--profile gpu-nvidia` | NVIDIA GPU (Linux or Windows WSL 2) | Runs `ollama-gpu` with GPU reservation |
-| `--profile gpu-amd` | AMD GPU (Linux ROCm) | Runs `ollama-gpu-amd` (`ollama/ollama:rocm`) |
-| `--profile cpu` | No GPU / fallback CPU inference | Runs `ollama-cpu` |
-| `--profile none` | Native Ollama on host (e.g., Apple Silicon Mac) | Skips Ollama container; set `OLLAMA_BASE_URL=http://host.docker.internal:11434` in `.env` |
+| `--gpu-nvidia` | NVIDIA GPU (Linux or Windows WSL 2) | Runs `ollama-gpu` with GPU reservation |
+| `--gpu-amd` | AMD GPU (Linux ROCm) | Runs `ollama-gpu-amd` (`ollama/ollama:rocm`) |
+| `--cpu` | No GPU / fallback CPU inference | Runs `ollama-cpu` |
+| `--none` | Native Ollama on host (e.g., Apple Silicon Mac) | Skips Ollama container; set `OLLAMA_BASE_URL=http://host.docker.internal:11434` in `.env` |
 
 For the complete host-folder and Docker named-volume inventory (including Supabase database schemas), see [folders-and-volumes.md](./folders-and-volumes.md).
 
@@ -120,7 +122,6 @@ On a fresh clone, several paths referenced by Compose and scripts do **not** exi
 | **3. First-boot auto-generated (Part 2)** | `data/state/services-state.json` | Missing | **Automatic** — created by `manage_services.py sync` during `start_services.py`. |
 | **3. First-boot auto-generated (Part 2)** | `data/shared/{inbox,media,projects,vault}`, `data/services/n8n/backup/`, and named Docker volumes (`ollama_storage`, `neo4j_data`, `neo4j_logs`, `bifrost_data`, `open-webui`, `n8n_storage`, `valkey-data`, `langfuse_*`, `caddy-*`, `qdrant_storage`, `langflow`) | Missing | **Automatic** — `start_services.py` ensures the `data/` subdirectories exist (`data/shared/` mounts into n8n at `/data/shared` and prepares `media/`, `projects/`, `vault/` for future containers); Compose creates named volumes on WSL2 `ext4` on first start. |
 | **4. App UIs (Part 3)** | Browser UIs after first boot | Configured after boot | Admin/owner accounts, Langfuse API keys (unless using `LANGFUSE_INIT_*`), Bifrost cloud provider keys & Virtual Keys, Open WebUI → Bifrost & SearXNG connections, n8n credentials, and Supabase `pgvector` extension / buckets / tables. |
-| **5. Not needed** | `archive/` (incl. `archive/bifrost/datasheet.json`, `model-parameters.json`) | Missing | Optional personal/local files ignored by Git. Bifrost automatically syncs its own model catalog inside `bifrost_data`. |
 
 </details>
 
@@ -144,7 +145,7 @@ python start_services.py --init-env
 You can also generate and immediately run preflight checks in one step:
 
 ```bash
-python start_services.py --init-env --profile <profile> --check # replace <profile> with `gpu-nvidia`, `gpu-amd`, `cpu`, or `none`
+python start_services.py --init-env --check
 ```
 
 What `--init-env` does (and why it is safe):
@@ -187,8 +188,6 @@ What `--init-env` does (and why it is safe):
 
 </details>
 
-<br>
-
 <details>
 <summary><strong>Manual Alternative (if you prefer inspecting/copying secrets yourself)</strong></summary>
 
@@ -203,6 +202,47 @@ python -c "import base64, hashlib, hmac, json, secrets, time; b64u = lambda b: b
 
 </details>
 
+### 1.2 Host Storage Root (`DATA_DIR`)
+
+- `DATA_DIR`: the single root folder for all host bind-mount data that this repo manages (created automatically by `start_services.py` on boot).
+- The standard folder name is `./data` (relative to the repo root), but you can override it in `.env` with an absolute path (e.g., `D:/localai-data` on Windows or `/mnt/data/localai` on Linux) if you want to store your data on a separate drive.
+- See [folders-and-volumes.md](./folders-and-volumes.md) for every mount.
+
+</details>
+
+<details>
+<summary><strong>What `DATA_DIR` does move:</strong></summary>
+
+| Under `${DATA_DIR}` | Purpose |
+| :--- | :--- |
+| `shared/{inbox,media,projects,vault}` | Cross-container user files (`shared/` mounts into `n8n` at `/data/shared`; `media/`, `projects/`, and `vault/` are reserved for future ComfyUI, OpenCode/T3 Code, and Obsidian containers). |
+| `services/n8n/backup/` | Host-accessible n8n workflow exports (`/backup` inside `n8n`). |
+| `state/` | Control-plane snapshot `services-state.json` (and lock/corrupt backups), mounted only in `stack-control`. |
+| `runtime/{bifrost,searxng,dashboard}/` | Generated runtime files (`bifrost/config.json`, `searxng/settings.yml`, `dashboard/config.json`). |
+
+</details>
+
+<details>
+<summary><strong>What `DATA_DIR` does *not* move:</strong></summary>
+
+- **Docker named volumes** (`ollama_storage`, `neo4j_data`, `neo4j_logs`, `bifrost_data`, `open-webui`, `n8n_storage`, `qdrant_storage`, `langflow`, `langfuse_*`, `valkey-data`, `db-config`, `caddy-*`) stay on Docker Engine's WSL 2 `ext4` disk for database and ML-weight I/O performance.
+- **Upstream Supabase bind mounts** (`supabase/docker/volumes/db/data`, `storage`, `functions`, `snippets`) stay inside `./supabase/docker/` because they are defined by upstream `supabase/docker/docker-compose.yml`.
+
+</details>
+
+<details>
+<summary><strong>Path rules & precedence</strong></summary>
+
+(enforced by `resolve_data_dir()` in `start_services.py` and `manage_services.py`):
+
+- **Precedence**: shell environment variable `DATA_DIR` overrides `.env`, which defaults to `./data` (matching Docker Compose).
+- **Relative paths** (e.g., `./data`): must stay inside the repository root (path traversal outside the repo is rejected). Keep the default `./data` name if you want Git to ignore it automatically — `.gitignore` only ignores `data/`.
+- **Absolute paths** (e.g., `D:/localai-data` on Windows or `/mnt/data/localai` on Linux): supported for external drives. Prefer forward slashes (`/`) on Windows to avoid backslash-escaping issues in `.env` and Compose.
+- **Disallowed**: tilde paths (`~`, `~/...`, `~\...`, which Docker Compose does not expand) and symlinks/junctions anywhere along the path.
+- **Moving `DATA_DIR` after first boot**: stop the stack first, move your existing `data/` contents to the new directory (so you keep `state/services-state.json` and `services/n8n/backup/`), update `DATA_DIR` in `.env`, then run `python start_services.py --check` and `python start_services.py`. Remember to back up external `DATA_DIR` locations separately.
+
+</details><br>
+
 ---
 
 ### Step 1.2 — Supabase (Core DB, Auth, API Gateway, Storage & Studio)
@@ -216,14 +256,14 @@ Already populated by `--init-env` (or the manual alternative above) — verify t
 | `ANON_KEY` | **Required · Immutable** | HS256 `anon` JWT signed with your `JWT_SECRET`. |
 | `SERVICE_ROLE_KEY` | **Required · Immutable** | HS256 `service_role` JWT signed with your `JWT_SECRET`. |
 | `DASHBOARD_USERNAME` | Required | Studio Basic Auth username (keep `supabase` or customize). |
-| `DASHBOARD_PASSWORD` | **Required** · Rotatable | Strong password (do not leave `.env.example` default). |
+| `DASHBOARD_PASSWORD` | **Required** · *Rotatable* | Strong password (do not leave `.env.example` default). |
 | `POOLER_TENANT_ID` | Required | Random tenant ID (e.g., 4-digit number). |
 | `PG_META_CRYPTO_KEY` | **Required · Immutable** | 32+ chars (`token_hex(24)` gives 48). |
 | `REALTIME_DB_ENC_KEY` | **Required · Immutable** | **Exactly 16 chars** (`token_hex(8)`). |
 | `SECRET_KEY_BASE` | **Required · Immutable** | 64+ chars (`token_hex(32)`). |
 | `VAULT_ENC_KEY` | **Required · Immutable** | **Exactly 32 chars** (`token_hex(16)`). |
-| `S3_PROTOCOL_ACCESS_KEY_ID` | **Required** · Rotatable | Strong password (do not leave `.env.example` default). |
-| `S3_PROTOCOL_ACCESS_KEY_SECRET` | **Required** · Rotatable | Strong password (do not leave `.env.example` default). |
+| `S3_PROTOCOL_ACCESS_KEY_ID` | **Required** · *Rotatable* | Strong password (do not leave `.env.example` default). |
+| `S3_PROTOCOL_ACCESS_KEY_SECRET` | **Required** · *Rotatable* | Strong password (do not leave `.env.example` default). |
 
 #### Storage Settings (File-Based — Works Out of the Box)
 
@@ -282,7 +322,7 @@ Already populated by `--init-env` — verify both keys in `.env`:
 
 What Compose wires automatically for n8n (no extra `.env` keys needed):
 
-- Uses Supabase Postgres (`db:5432`, user `postgres`, password `${POSTGRES_PASSWORD}`, schema `public`).
+- Uses Supabase Postgres (`db:5432`, user `postgres`, password `${POSTGRES_PASSWORD}`, default schema `public`). *(Optional: to keep n8n tables out of `public`, keep `public` intact for Supabase and set `DB_POSTGRESDB_SCHEMA=n8n_schema` under `x-n8n` in `docker-compose.yml` — see [Step 3.6](#step-36--supabase-studio-httplocalhost8000).)*
 - Waits until `db` is `healthy` before booting.
 - Sets `N8N_WEBHOOK_URL` from `N8N_HOSTNAME` (defaults to `http://localhost:5678` in private mode).
 - Sets `NODES_EXCLUDE=[]` in **private mode only** (`docker-compose.override.private.yml`) so `LocalFileTrigger` and `ExecuteCommand` remain enabled in n8n v2+ for local `/data/shared` workflows.
@@ -293,12 +333,18 @@ What Compose wires automatically for n8n (no extra `.env` keys needed):
 
 These defaults pull lightweight, capable local models and seed them into Open WebUI on first boot:
 
+Ollama configuration:
+
 ```env
 OLLAMA_GPU_COUNT=all
 OLLAMA_SCHED_SPREAD=1
 OLLAMA_KEEP_ALIVE=10m
 # CUDA_VISIBLE_DEVICES=0
+```
 
+Open WebUI standard models:
+
+```env
 DEFAULT_CHAT_MODEL=gemma4:e2b
 DEFAULT_EMBEDDING_MODEL=bge-m3
 ```
@@ -433,7 +479,7 @@ Even though we defer Neo4j, Langflow, and Qdrant UI configuration to [Part 4](#p
 Validate `.env`, secret formats, Git, Docker CLI/daemon, and Compose before creating or starting anything:
 
 ```bash
-python start_services.py --profile <profile> --check # replace <profile> with `gpu-nvidia`, `gpu-amd`, `cpu`, or `none`
+python start_services.py --check
 ```
 
 Confirm:
@@ -628,7 +674,9 @@ Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), st
 2. **Enable `pgvector` (for RAG / Embeddings in Postgres)**:
    - Open **Database → Extensions**, search for `vector`, and toggle it **on** (or run `create extension if not exists vector;` in **SQL Editor**).
 3. **Important Schema Note**:
-   - n8n stores its own tables in the `public` schema of this same `db` instance. Avoid dropping unknown tables in `public` (or put your custom app/RAG tables in a dedicated schema or clearly prefixed table names).
+   - By default, n8n stores its tables in the `public` schema of this same `db` instance. Avoid dropping unknown tables in `public` (or put your custom app/RAG tables in a dedicated schema or clearly prefixed table names).
+   - **Do not rename the `public` schema itself** (`ALTER SCHEMA public RENAME TO ...`): Supabase's `supabase/docker/volumes/db/privileges.sql`, PostgREST (`PGRST_DB_SCHEMAS=public,graphql_public` and `PGRST_DB_EXTRA_SEARCH_PATH=public`), Studio, and client SDKs all expect `public` to exist.
+   - To isolate n8n in its own schema (e.g., `n8n_schema`), leave `public` intact, create `n8n_schema` in Postgres, set `DB_POSTGRESDB_SCHEMA=n8n_schema` under `x-n8n` in `docker-compose.yml`, and **do not** add `n8n_schema` to `PGRST_DB_SCHEMAS`. On an already-initialized instance, stop `n8n` and back up `supabase-db` first, then migrate n8n's objects (or export workflows/credentials and let n8n initialize the new schema).
 4. **Storage & Auth**:
    - Create Storage buckets under **Storage** if your workflows store files/documents.
    - Manage Auth users, redirect URLs, and email templates under **Authentication**.
@@ -771,7 +819,7 @@ Images are split into **pinned** (stateful/critical) and **rolling** channels so
 
 Never mix backups or migrations between these separate stores (full inventory in [docs/folders-and-volumes.md](folders-and-volumes.md)):
 
-- **`db` (`supabase-db`)**: Supabase + n8n (`public` schema). *Optional public hardening*: use a dedicated least-privilege Postgres role for `n8n` instead of `postgres`.
+- **`db` (`supabase-db`)**: Supabase + n8n (`public` schema by default; optionally isolate n8n via `DB_POSTGRESDB_SCHEMA=n8n_schema` — never rename `public`). *Optional public hardening*: use a dedicated least-privilege Postgres role for `n8n` instead of `postgres`.
 - **`postgres` (`langfuse-postgres`)**: Langfuse v4 only (`postgres:17`, host `127.0.0.1:5433`).
 - **`bifrost_data` volume**: Bifrost SQLite (`config.db`, `logs.db`).
 - **`langflow` volume**: Langflow SQLite (`langflow.db`).
