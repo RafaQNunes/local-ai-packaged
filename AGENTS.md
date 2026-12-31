@@ -75,6 +75,12 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 ## Codebase Map
 
-Use `.agents/skills/codebase-map/SKILL.md` for `docs/codebase-map/`:
+Use `.agents/skills/codebase-map/SKILL.md` for `docs/codebase-map/` at the end of each session:
+
 - **Read first**: Start at `docs/codebase-map/INDEX.md` instead of rescanning the repo; verify critical details against source files.
 - **Keep updated**: After architectural or flow changes, run `codebase-map update` (`init` / `update` / `explain <topic>` / `trace <flow>` / `check`). Only edit `docs/codebase-map/` during map runs.
+
+## Other important reviews
+
+- `docs/setup-tutorial.md` (setup, upgrades, and Supabase)
+- `docs/folders-and-volumes.md` (host bind mounts, Docker named volumes, Supabase schemas, and future container storage guidance)
