@@ -113,8 +113,10 @@ h:\MyHub\
 
 | Database | Purpose |
 | :--- | :--- |
-| `postgres` | Primary DB: `public` (n8n by default + PostgREST), `auth`, `storage`, `realtime`/`_realtime`, `net`, `supabase_functions`, `vault` (key in `db-config`). |
+| `postgres` | Primary DB: `public` (Supabase/PostgREST/custom tables), `n8n_schema` (n8n — isolated via `DB_POSTGRESDB_SCHEMA=n8n_schema`, `PUBLIC` privileges revoked, excluded from `PGRST_DB_SCHEMAS`), `auth`, `storage`, `realtime`/`_realtime`, `net`, `supabase_functions`, `vault` (key in `db-config`). |
 | `_supabase` | Supavisor (pooler) internal metadata. |
+
+> **Schema note — do not rename `public`**: `supabase/docker/volumes/db/privileges.sql`, PostgREST (`PGRST_DB_SCHEMAS` / `PGRST_DB_EXTRA_SEARCH_PATH`), Studio, and Supabase client SDKs all expect `public` to exist. n8n lives in `n8n_schema` (note: on a fresh DB, create `n8n_schema` before `n8n` starts). See [setup-tutorial.md → Step 3.6](./setup-tutorial.md#step-36--supabase-studio-httplocalhost8000).
 
 ---
 

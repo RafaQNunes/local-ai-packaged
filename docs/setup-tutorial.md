@@ -322,7 +322,7 @@ Already populated by `--init-env` — verify both keys in `.env`:
 
 What Compose wires automatically for n8n (no extra `.env` keys needed):
 
-- Uses Supabase Postgres (`db:5432`, user `postgres`, password `${POSTGRES_PASSWORD}`, default schema `public`). *(Optional: to keep n8n tables out of `public`, keep `public` intact for Supabase and set `DB_POSTGRESDB_SCHEMA=n8n_schema` under `x-n8n` in `docker-compose.yml` — see [Step 3.6](#step-36--supabase-studio-httplocalhost8000).)*
+- Uses Supabase Postgres (`db:5432`, user `postgres`, password `${POSTGRES_PASSWORD}`, isolated schema `n8n_schema` via `DB_POSTGRESDB_SCHEMA=n8n_schema` in `docker-compose.yml`). `public` stays reserved for Supabase/PostgREST and your own tables.
 - Waits until `db` is `healthy` before booting.
 - Sets `N8N_WEBHOOK_URL` from `N8N_HOSTNAME` (defaults to `http://localhost:5678` in private mode).
 - Sets `NODES_EXCLUDE=[]` in **private mode only** (`docker-compose.override.private.yml`) so `LocalFileTrigger` and `ExecuteCommand` remain enabled in n8n v2+ for local `/data/shared` workflows.
@@ -674,9 +674,8 @@ Bifrost is your unified OpenAI-compatible gateway (`http://bifrost:4000/v1`), st
 2. **Enable `pgvector` (for RAG / Embeddings in Postgres)**:
    - Open **Database → Extensions**, search for `vector`, and toggle it **on** (or run `create extension if not exists vector;` in **SQL Editor**).
 3. **Important Schema Note**:
-   - By default, n8n stores its tables in the `public` schema of this same `db` instance. Avoid dropping unknown tables in `public` (or put your custom app/RAG tables in a dedicated schema or clearly prefixed table names).
-   - **Do not rename the `public` schema itself** (`ALTER SCHEMA public RENAME TO ...`): Supabase's `supabase/docker/volumes/db/privileges.sql`, PostgREST (`PGRST_DB_SCHEMAS=public,graphql_public` and `PGRST_DB_EXTRA_SEARCH_PATH=public`), Studio, and client SDKs all expect `public` to exist.
-   - To isolate n8n in its own schema (e.g., `n8n_schema`), leave `public` intact, create `n8n_schema` in Postgres, set `DB_POSTGRESDB_SCHEMA=n8n_schema` under `x-n8n` in `docker-compose.yml`, and **do not** add `n8n_schema` to `PGRST_DB_SCHEMAS`. On an already-initialized instance, stop `n8n` and back up `supabase-db` first, then migrate n8n's objects (or export workflows/credentials and let n8n initialize the new schema).
+   - n8n stores its tables in the dedicated `n8n_schema` schema of this same `db` instance (configured via `DB_POSTGRESDB_SCHEMA=n8n_schema` under `x-n8n` in `docker-compose.yml`, with `PUBLIC` privileges revoked and **not** exposed in `PGRST_DB_SCHEMAS`). On a **fresh database**, create the schema before starting `n8n` (`CREATE SCHEMA IF NOT EXISTS n8n_schema;`).
+   - **Do not rename the `public` schema itself** (`ALTER SCHEMA public RENAME TO ...`): Supabase's `supabase/docker/volumes/db/privileges.sql`, PostgREST (`PGRST_DB_SCHEMAS=public,graphql_public` and `PGRST_DB_EXTRA_SEARCH_PATH=public`), Studio, and client SDKs all expect `public` to exist. Use `public` (or another dedicated schema) for your own app/RAG tables.
 4. **Storage & Auth**:
    - Create Storage buckets under **Storage** if your workflows store files/documents.
    - Manage Auth users, redirect URLs, and email templates under **Authentication**.
@@ -819,7 +818,7 @@ Images are split into **pinned** (stateful/critical) and **rolling** channels so
 
 Never mix backups or migrations between these separate stores (full inventory in [docs/folders-and-volumes.md](folders-and-volumes.md)):
 
-- **`db` (`supabase-db`)**: Supabase + n8n (`public` schema by default; optionally isolate n8n via `DB_POSTGRESDB_SCHEMA=n8n_schema` — never rename `public`). *Optional public hardening*: use a dedicated least-privilege Postgres role for `n8n` instead of `postgres`.
+- **`db` (`supabase-db`)**: Supabase (`public` schema) + n8n (isolated `n8n_schema` via `DB_POSTGRESDB_SCHEMA=n8n_schema`; never rename `public`). *Optional public hardening*: use a dedicated least-privilege Postgres role for `n8n` instead of `postgres`.
 - **`postgres` (`langfuse-postgres`)**: Langfuse v4 only (`postgres:17`, host `127.0.0.1:5433`).
 - **`bifrost_data` volume**: Bifrost SQLite (`config.db`, `logs.db`).
 - **`langflow` volume**: Langflow SQLite (`langflow.db`).
