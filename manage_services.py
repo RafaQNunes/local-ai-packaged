@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Independent CLI and private HTTP control API for optional MyHub services.
+"""
+Independent CLI and private HTTP control API for optional MyHub services.
 
 This module manages seven optional service groups without modifying
 ``docker-compose.yml`` or ``.env``:
@@ -26,7 +27,18 @@ It supports two execution modes:
   to run behind Caddy in private mode against ``docker-socket-proxy``.
   Includes a read-only cached ``GET /api/control/metrics`` endpoint for live
   container status, CPU/RAM usage, detected hardware profile, and Ollama VRAM.
+
 """
+
+
+# %% [markdown]
+# # `manage_services.py` — Optional Service Groups CLI & Private Control API
+#
+# Manages the seven optional MyHub (`localai`) service groups independently via
+# host Docker CLI or the private `stack-control` HTTP API behind Caddy and
+# `docker-socket-proxy`.
+
+# %% 0.1 Imports
 
 from __future__ import annotations
 
@@ -52,8 +64,18 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qs, quote, urlparse
 
+# %% [markdown]
+# ## 1. Constants & Defaults
+#
+# Project identifiers, default state-file resolution, timeouts, headers, and unit tables.
+
+# %% 1.1 Project & Schema Constants
+
 PROJECT_NAME = "localai"
 SCHEMA_VERSION = 1
+
+
+# %% 1.2 _resolve_default_state_file
 
 
 def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
@@ -71,7 +93,9 @@ def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
 
     Raises:
         ValueError: If ``DATA_DIR`` uses ``~``.
+
     """
+
     root = (Path(__file__).resolve().parent if repo_root is None else repo_root).resolve()
     raw_data_dir = os.environ.get("DATA_DIR", "").strip()
     if not raw_data_dir:
@@ -104,6 +128,8 @@ def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
     return resolved_data / "state" / "services-state.json"
 
 
+# %% 1.3 Network, Timeout & Security Defaults
+
 DEFAULT_STATE_FILE = _resolve_default_state_file()
 DEFAULT_PROXY_URL = "http://docker-socket-proxy:2375"
 DEFAULT_OLLAMA_URL = "http://ollama:11434"
@@ -122,6 +148,8 @@ CONTROL_TOKEN_HEADER = "X-Control-Token"
 CSRF_HEADER = "X-MyHub-Control"
 STATS_MAX_WORKERS = 8
 MIN_HEALTH_POLL_SECONDS = 0.05
+
+# %% 1.4 Profile & Size Parsing Constants
 
 OLLAMA_SERVICE_TO_PROFILE: dict[str, str] = {
     "ollama-gpu": "gpu-nvidia",
@@ -142,9 +170,20 @@ BYTE_UNIT_MULTIPLIERS: dict[str, float] = {
 HUMAN_BYTES_PATTERN = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)\s*$")
 
 
+# %% [markdown]
+# ## 2. Service Group Catalog & Guards
+#
+# Group definitions, allowed/excluded container sets, custom error type, and backend protocol.
+
+# %% 2.1 ServiceGroup
+
+
 @dataclass(frozen=True)
 class ServiceGroup:
-    """Definition of an optional service group and its startup stages."""
+    """
+    Definition of an optional service group and its startup stages.
+
+    """
 
     name: str
     label: str
@@ -155,14 +194,24 @@ class ServiceGroup:
 
     @property
     def containers(self) -> tuple[str, ...]:
-        """Return all container names belonging to this group in start order."""
+        """
+        Return all container names belonging to this group in start order.
+
+        """
+
         return tuple(name for stage in self.start_stages for name in stage)
 
     @property
     def stop_stages(self) -> tuple[tuple[str, ...], ...]:
-        """Return stages in reverse order for graceful shutdown."""
+        """
+        Return stages in reverse order for graceful shutdown.
+
+        """
+
         return tuple(reversed(self.start_stages))
 
+
+# %% 2.2 SERVICE_GROUPS Catalog
 
 SERVICE_GROUPS: dict[str, ServiceGroup] = {
     "neo4j": ServiceGroup(
@@ -229,6 +278,8 @@ SERVICE_GROUPS: dict[str, ServiceGroup] = {
     ),
 }
 
+# %% 2.3 Container Allow/Exclude Lists
+
 ALLOWED_CONTAINERS: frozenset[str] = frozenset(
     container for group in SERVICE_GROUPS.values() for container in group.containers
 )
@@ -249,37 +300,77 @@ EXCLUDED_SHARED_CONTAINERS: frozenset[str] = frozenset(
 )
 
 
+# %% 2.4 ControlError
+
+
 class ControlError(RuntimeError):
-    """Raised when a service control request fails validation or execution.
+    """
+    Raised when a service control request fails validation or execution.
 
     Args:
         message: Human-readable error message.
         status_code: Preferred HTTP status code when returned by the API server.
+
     """
 
     def __init__(self, message: str, *, status_code: int = int(HTTPStatus.BAD_GATEWAY)) -> None:
+        """
+        Initialize the error with a message and HTTP status code.
+
+        """
+
         super().__init__(message)
         self.status_code = status_code
 
 
+# %% 2.5 ContainerBackend Protocol
+
+
 class ContainerBackend(Protocol):
-    """Backend protocol for inspecting, starting, stopping, and collecting metrics."""
+    """
+    Backend protocol for inspecting, starting, stopping, and collecting metrics.
+
+    """
 
     def inspect_container(self, container_name: str) -> dict[str, Any] | None:
-        """Return raw Docker inspect JSON for ``container_name``, or ``None`` if missing."""
+        """
+        Return raw Docker inspect JSON for ``container_name``, or ``None`` if missing.
+
+        """
 
     def start_container(self, container_name: str) -> None:
-        """Start an existing container by name."""
+        """
+        Start an existing container by name.
+
+        """
 
     def stop_container(self, container_name: str, timeout_seconds: int) -> None:
-        """Stop a running container by name with a graceful timeout."""
+        """
+        Stop a running container by name with a graceful timeout.
+
+        """
 
     def collect_container_metrics(self) -> dict[str, dict[str, Any]]:
-        """Return read-only status and CPU/RAM metrics keyed by container name."""
+        """
+        Return read-only status and CPU/RAM metrics keyed by container name.
+
+        """
+
+
+# %% [markdown]
+# ## 3. Container Inspection & Metrics Helpers
+#
+# Container whitelist/project validation, state normalization, CPU/RAM math, and Ollama VRAM query.
+
+# %% 3.1 _validate_container_allowed
 
 
 def _validate_container_allowed(container_name: str) -> None:
-    """Ensure ``container_name`` belongs to the optional-group whitelist."""
+    """
+    Ensure ``container_name`` belongs to the optional-group whitelist.
+
+    """
+
     if container_name in EXCLUDED_SHARED_CONTAINERS or container_name not in ALLOWED_CONTAINERS:
         raise ControlError(
             f"Container '{container_name}' is not allowed for optional control.",
@@ -287,8 +378,15 @@ def _validate_container_allowed(container_name: str) -> None:
         )
 
 
+# %% 3.2 _validate_project_label
+
+
 def _validate_project_label(container_name: str, inspect_data: dict[str, Any]) -> None:
-    """Ensure the inspected container belongs to the ``localai`` Compose project."""
+    """
+    Ensure the inspected container belongs to the ``localai`` Compose project.
+
+    """
+
     config = inspect_data.get("Config")
     labels = config.get("Labels") if isinstance(config, dict) else None
     project = labels.get("com.docker.compose.project") if isinstance(labels, dict) else None
@@ -300,8 +398,15 @@ def _validate_project_label(container_name: str, inspect_data: dict[str, Any]) -
         )
 
 
+# %% 3.3 _extract_container_state
+
+
 def _extract_container_state(inspect_data: dict[str, Any] | None) -> dict[str, Any]:
-    """Normalize Docker inspect data into a compact status dictionary."""
+    """
+    Normalize Docker inspect data into a compact status dictionary.
+
+    """
+
     if inspect_data is None:
         return {
             "exists": False,
@@ -336,8 +441,15 @@ def _extract_container_state(inspect_data: dict[str, Any] | None) -> dict[str, A
     }
 
 
+# %% 3.4 _summarize_group_status
+
+
 def _summarize_group_status(container_states: dict[str, dict[str, Any]]) -> str:
-    """Compute aggregate group state from individual container states."""
+    """
+    Compute aggregate group state from individual container states.
+
+    """
+
     states = list(container_states.values())
     if not states or all(not item["exists"] for item in states):
         return "missing"
@@ -349,8 +461,15 @@ def _summarize_group_status(container_states: dict[str, dict[str, Any]]) -> str:
     return "partial"
 
 
+# %% 3.5 _compute_cpu_percent
+
+
 def _compute_cpu_percent(stats: dict[str, Any]) -> float:
-    """Calculate Docker container CPU percentage from a single stats snapshot."""
+    """
+    Calculate Docker container CPU percentage from a single stats snapshot.
+
+    """
+
     cpu_stats = stats.get("cpu_stats")
     precpu_stats = stats.get("precpu_stats")
     if not isinstance(cpu_stats, dict) or not isinstance(precpu_stats, dict):
@@ -385,8 +504,15 @@ def _compute_cpu_percent(stats: dict[str, Any]) -> float:
     return round((cpu_delta / system_delta) * online_cpus * 100.0, 2)
 
 
+# %% 3.6 _compute_mem_bytes
+
+
 def _compute_mem_bytes(stats: dict[str, Any]) -> tuple[int, int | None]:
-    """Extract effective RAM usage (``usage - inactive_file``) and limit in bytes."""
+    """
+    Extract effective RAM usage (``usage - inactive_file``) and limit in bytes.
+
+    """
+
     mem_stats = stats.get("memory_stats")
     if not isinstance(mem_stats, dict):
         return 0, None
@@ -408,8 +534,15 @@ def _compute_mem_bytes(stats: dict[str, Any]) -> tuple[int, int | None]:
     return used_bytes, limit_bytes
 
 
+# %% 3.7 _parse_human_bytes
+
+
 def _parse_human_bytes(raw: str) -> int:
-    """Parse a human-readable Docker size token (e.g., ``308.7MiB``) into integer bytes."""
+    """
+    Parse a human-readable Docker size token (e.g., ``308.7MiB``) into integer bytes.
+
+    """
+
     match = HUMAN_BYTES_PATTERN.match(raw)
     if not match:
         return 0
@@ -419,8 +552,15 @@ def _parse_human_bytes(raw: str) -> int:
     return max(0, int(number * multiplier))
 
 
+# %% 3.8 _parse_health_from_status_text
+
+
 def _parse_health_from_status_text(status_text: str) -> str | None:
-    """Extract container health string from ``docker ps`` status text if present."""
+    """
+    Extract container health string from ``docker ps`` status text if present.
+
+    """
+
     lowered = status_text.lower()
     for state in ("healthy", "unhealthy", "starting"):
         if f"({state})" in lowered:
@@ -428,10 +568,17 @@ def _parse_health_from_status_text(status_text: str) -> str | None:
     return None
 
 
+# %% 3.9 _detect_profile_from_containers
+
+
 def _detect_profile_from_containers(
     containers: dict[str, dict[str, Any]],
 ) -> tuple[str, str | None]:
-    """Infer active hardware profile from the Compose service label of Ollama."""
+    """
+    Infer active hardware profile from the Compose service label of Ollama.
+
+    """
+
     fallback: tuple[str, str | None] | None = None
     for info in containers.values():
         service = info.get("service")
@@ -446,15 +593,21 @@ def _detect_profile_from_containers(
     return "none", None
 
 
+# %% 3.10 fetch_ollama_ps
+
+
 def fetch_ollama_ps(
     ollama_url: str = DEFAULT_OLLAMA_URL,
     timeout_seconds: float = DEFAULT_OLLAMA_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """Query Ollama ``/api/ps`` for currently loaded models and VRAM usage.
+    """
+    Query Ollama ``/api/ps`` for currently loaded models and VRAM usage.
 
     Always fails gracefully (returning ``reachable: False`` and ``vram_bytes: None``)
     so an offline or stopped Ollama container never breaks ``/api/control/metrics``.
+
     """
+
     parsed = urlparse(ollama_url.rstrip("/"))
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return {"reachable": False, "vram_bytes": None, "models": []}
@@ -494,15 +647,34 @@ def fetch_ollama_ps(
     return {"reachable": True, "vram_bytes": total_vram, "models": models}
 
 
+# %% [markdown]
+# ## 4. Docker CLI Backend
+#
+# Host-mode backend invoking the local `docker` binary for inspect, start, stop, and stats.
+
+# %% 4.1 DockerCliBackend
+
+
 class DockerCliBackend:
-    """Container backend backed by the local ``docker`` CLI binary."""
+    """
+    Container backend backed by the local ``docker`` CLI binary.
+
+    """
 
     def __init__(self, timeout_seconds: float = DEFAULT_CLI_TIMEOUT_SECONDS) -> None:
-        """Initialize the CLI backend with a per-command timeout."""
+        """
+        Initialize the CLI backend with a per-command timeout.
+
+        """
+
         self._timeout_seconds = timeout_seconds
 
     def inspect_container(self, container_name: str) -> dict[str, Any] | None:
-        """Inspect a container using ``docker inspect``."""
+        """
+        Inspect a container using ``docker inspect``.
+
+        """
+
         _validate_container_allowed(container_name)
         try:
             result = subprocess.run(
@@ -538,7 +710,11 @@ class DockerCliBackend:
         return payload[0]
 
     def start_container(self, container_name: str) -> None:
-        """Start an existing container using ``docker start``."""
+        """
+        Start an existing container using ``docker start``.
+
+        """
+
         _validate_container_allowed(container_name)
         try:
             result = subprocess.run(
@@ -560,7 +736,11 @@ class DockerCliBackend:
             )
 
     def stop_container(self, container_name: str, timeout_seconds: int) -> None:
-        """Stop a container using ``docker stop``."""
+        """
+        Stop a container using ``docker stop``.
+
+        """
+
         _validate_container_allowed(container_name)
         try:
             result = subprocess.run(
@@ -582,7 +762,11 @@ class DockerCliBackend:
             )
 
     def collect_container_metrics(self) -> dict[str, dict[str, Any]]:
-        """Collect status and CPU/RAM metrics for ``localai`` containers via Docker CLI."""
+        """
+        Collect status and CPU/RAM metrics for ``localai`` containers via Docker CLI.
+
+        """
+
         try:
             ps_res = subprocess.run(
                 [
@@ -674,15 +858,30 @@ class DockerCliBackend:
         return metrics
 
 
+# %% [markdown]
+# ## 5. Docker Socket Proxy Backend
+#
+# Container-mode backend talking to `tecnativa/docker-socket-proxy` over HTTP.
+
+# %% 5.1 DockerProxyBackend
+
+
 class DockerProxyBackend:
-    """Container backend talking to ``tecnativa/docker-socket-proxy`` over HTTP."""
+    """
+    Container backend talking to ``tecnativa/docker-socket-proxy`` over HTTP.
+
+    """
 
     def __init__(
         self,
         proxy_url: str = DEFAULT_PROXY_URL,
         timeout_seconds: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
     ) -> None:
-        """Initialize the HTTP proxy backend with explicit URL and timeout."""
+        """
+        Initialize the HTTP proxy backend with explicit URL and timeout.
+
+        """
+
         parsed = urlparse(proxy_url.rstrip("/"))
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ControlError(
@@ -696,7 +895,11 @@ class DockerProxyBackend:
         self._timeout_seconds = timeout_seconds
 
     def _request(self, method: str, path: str, allowed_codes: frozenset[int]) -> bytes | None:
-        """Send an HTTP request to the Docker socket proxy with strict status handling."""
+        """
+        Send an HTTP request to the Docker socket proxy with strict status handling.
+
+        """
+
         conn: HTTPConnection = (
             HTTPSConnection(self._host, self._port, timeout=self._timeout_seconds)
             if self._scheme == "https"
@@ -723,7 +926,11 @@ class DockerProxyBackend:
         )
 
     def inspect_container(self, container_name: str) -> dict[str, Any] | None:
-        """Inspect a container through ``GET /containers/<name>/json``."""
+        """
+        Inspect a container through ``GET /containers/<name>/json``.
+
+        """
+
         _validate_container_allowed(container_name)
         encoded = quote(container_name, safe="")
         raw = self._request("GET", f"/containers/{encoded}/json", frozenset({HTTPStatus.OK}))
@@ -736,7 +943,11 @@ class DockerProxyBackend:
         return payload if isinstance(payload, dict) else None
 
     def start_container(self, container_name: str) -> None:
-        """Start a container through ``POST /containers/<name>/start``."""
+        """
+        Start a container through ``POST /containers/<name>/start``.
+
+        """
+
         _validate_container_allowed(container_name)
         encoded = quote(container_name, safe="")
         self._request(
@@ -746,7 +957,11 @@ class DockerProxyBackend:
         )
 
     def stop_container(self, container_name: str, timeout_seconds: int) -> None:
-        """Stop a container through ``POST /containers/<name>/stop``."""
+        """
+        Stop a container through ``POST /containers/<name>/stop``.
+
+        """
+
         _validate_container_allowed(container_name)
         encoded = quote(container_name, safe="")
         self._request(
@@ -756,7 +971,11 @@ class DockerProxyBackend:
         )
 
     def _fetch_single_container_stats(self, container_id: str) -> dict[str, Any] | None:
-        """Fetch a single non-streaming stats snapshot for ``container_id``."""
+        """
+        Fetch a single non-streaming stats snapshot for ``container_id``.
+
+        """
+
         encoded = quote(container_id, safe="")
         try:
             raw = self._request(
@@ -775,7 +994,11 @@ class DockerProxyBackend:
         return payload if isinstance(payload, dict) else None
 
     def collect_container_metrics(self) -> dict[str, dict[str, Any]]:
-        """List ``localai`` containers and fetch parallel stats via the Docker socket proxy."""
+        """
+        List ``localai`` containers and fetch parallel stats via the Docker socket proxy.
+
+        """
+
         filters_json = json.dumps({"label": [f"com.docker.compose.project={PROJECT_NAME}"]})
         encoded_filters = quote(filters_json, safe="")
         raw = self._request(
@@ -842,8 +1065,20 @@ class DockerProxyBackend:
         return metrics
 
 
+# %% [markdown]
+# ## 6. Target Resolution & State Persistence
+#
+# Group expansion, corruption backup, cross-process locking, and atomic `services-state.json` writes.
+
+# %% 6.1 resolve_target_groups
+
+
 def resolve_target_groups(targets: list[str]) -> list[str]:
-    """Expand and deduplicate CLI/API group targets, supporting ``all``."""
+    """
+    Expand and deduplicate CLI/API group targets, supporting ``all``.
+
+    """
+
     resolved: list[str] = []
     for raw_target in targets:
         target = raw_target.strip().lower()
@@ -868,13 +1103,27 @@ def resolve_target_groups(targets: list[str]) -> list[str]:
     return resolved
 
 
+# %% 6.2 default_desired_state
+
+
 def default_desired_state() -> dict[str, bool]:
-    """Return the default desired state with every optional group enabled."""
+    """
+    Return the default desired state with every optional group enabled.
+
+    """
+
     return dict.fromkeys(SERVICE_GROUPS, True)
 
 
+# %% 6.3 _backup_corrupt_state_file
+
+
 def _backup_corrupt_state_file(state_path: Path) -> Path | None:
-    """Copy a corrupt state file aside with a UTC timestamp suffix for inspection."""
+    """
+    Copy a corrupt state file aside with a UTC timestamp suffix for inspection.
+
+    """
+
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     backup_path = state_path.with_name(f"{state_path.name}.corrupt.{timestamp}")
     try:
@@ -884,10 +1133,14 @@ def _backup_corrupt_state_file(state_path: Path) -> Path | None:
     return backup_path
 
 
+# %% 6.4 load_state_file_checked
+
+
 def load_state_file_checked(
     state_path: Path, *, backup_on_error: bool = False
 ) -> tuple[dict[str, Any], bool]:
-    """Load the persisted dashboard state JSON and report whether corruption occurred.
+    """
+    Load the persisted dashboard state JSON and report whether corruption occurred.
 
     Args:
         state_path: Path to ``services-state.json``.
@@ -895,7 +1148,9 @@ def load_state_file_checked(
 
     Returns:
         Tuple of ``(state_dict, corrupted)``. Missing files return defaults with ``False``.
+
     """
+
     if not state_path.exists():
         return {"desired": default_desired_state()}, False
     try:
@@ -919,18 +1174,31 @@ def load_state_file_checked(
     return data, False
 
 
+# %% 6.5 load_state_file
+
+
 def load_state_file(state_path: Path) -> dict[str, Any]:
-    """Load the persisted dashboard state JSON, falling back to defaults if absent or corrupt."""
+    """
+    Load the persisted dashboard state JSON, falling back to defaults if absent or corrupt.
+
+    """
+
     data, _ = load_state_file_checked(state_path)
     return data
 
 
+# %% 6.6 _normalize_desired
+
+
 def _normalize_desired(raw_desired: Any) -> dict[str, bool]:
-    """Normalize persisted desired flags strictly against the current group catalog.
+    """
+    Normalize persisted desired flags strictly against the current group catalog.
 
     Only actual JSON booleans are accepted; strings such as ``"false"`` fall back to
     the default with a warning instead of coercing to ``True``.
+
     """
+
     defaults = default_desired_state()
     if not isinstance(raw_desired, dict):
         return defaults
@@ -951,9 +1219,16 @@ def _normalize_desired(raw_desired: Any) -> dict[str, bool]:
     return normalized
 
 
+# %% 6.7 _state_file_lock
+
+
 @contextlib.contextmanager
 def _state_file_lock(state_path: Path) -> Generator[None]:
-    """Acquire an advisory cross-process lock alongside ``state_path``."""
+    """
+    Acquire an advisory cross-process lock alongside ``state_path``.
+
+    """
+
     state_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = state_path.with_name(f".{state_path.name}.lock")
     with lock_path.open("a+b") as lock_file:
@@ -979,8 +1254,15 @@ def _state_file_lock(state_path: Path) -> Generator[None]:
                     fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
+# %% 6.8 write_state_atomic
+
+
 def write_state_atomic(state_path: Path, payload: dict[str, Any]) -> None:
-    """Atomically write the state snapshot JSON to disk with ``fsync`` durability."""
+    """
+    Atomically write the state snapshot JSON to disk with ``fsync`` durability.
+
+    """
+
     state_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = state_path.with_name(
         f".{state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -998,13 +1280,31 @@ def write_state_atomic(state_path: Path, payload: dict[str, Any]) -> None:
                 temp_path.unlink()
 
 
+# %% 6.9 _utc_now_iso
+
+
 def _utc_now_iso() -> str:
-    """Return the current UTC timestamp formatted as ISO-8601."""
+    """
+    Return the current UTC timestamp formatted as ISO-8601.
+
+    """
+
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+# %% [markdown]
+# ## 7. Service Controller
+#
+# Orchestrates cached read-only metrics, staged start/stop operations, and desired-state sync.
+
+# %% 7.1 ServiceController
+
+
 class ServiceController:
-    """Coordinates staged start/stop operations and synchronized state persistence."""
+    """
+    Coordinates staged start/stop operations and synchronized state persistence.
+
+    """
 
     def __init__(
         self,
@@ -1016,7 +1316,11 @@ class ServiceController:
         ollama_url: str = DEFAULT_OLLAMA_URL,
         metrics_cache_seconds: float = DEFAULT_METRICS_CACHE_SECONDS,
     ) -> None:
-        """Initialize the controller with a Docker backend, state file path, and metrics config."""
+        """
+        Initialize the controller with a Docker backend, state file path, and metrics config.
+
+        """
+
         self._backend = backend
         self._state_path = state_path
         self._health_timeout_seconds = health_timeout_seconds
@@ -1032,7 +1336,11 @@ class ServiceController:
         self._status_cached_at: float = 0.0
 
     def _invalidate_metrics_cache(self) -> None:
-        """Clear cached read-only metrics and status snapshots after a mutation."""
+        """
+        Clear cached read-only metrics and status snapshots after a mutation.
+
+        """
+
         with self._metrics_lock:
             self._metrics_cache = None
             self._metrics_cached_at = 0.0
@@ -1040,12 +1348,15 @@ class ServiceController:
             self._status_cached_at = 0.0
 
     def get_metrics(self, *, force_refresh: bool = False) -> dict[str, Any]:
-        """Collect read-only container metrics, detected profile, and Ollama VRAM with caching.
+        """
+        Collect read-only container metrics, detected profile, and Ollama VRAM with caching.
 
         Never modifies ``services-state.json``. Cached for ``metrics_cache_seconds`` (default 15s)
         to protect Docker from burst polling across multiple browser tabs. Force refreshes are
         coalesced behind a short minimum interval (``MIN_FORCE_REFRESH_INTERVAL_SECONDS``).
+
         """
+
         with self._metrics_lock:
             now = time.monotonic()
             age = now - self._metrics_cached_at
@@ -1136,7 +1447,11 @@ class ServiceController:
 
     @property
     def state_path(self) -> Path:
-        """Return the path of the synchronized state snapshot file."""
+        """
+        Return the path of the synchronized state snapshot file.
+
+        """
+
         return self._state_path
 
     def build_snapshot(
@@ -1144,7 +1459,11 @@ class ServiceController:
         desired: dict[str, bool],
         updated_by: str,
     ) -> dict[str, Any]:
-        """Inspect all managed groups and construct a synchronized state snapshot."""
+        """
+        Inspect all managed groups and construct a synchronized state snapshot.
+
+        """
+
         normalized_desired = _normalize_desired(desired)
         groups_payload: dict[str, dict[str, Any]] = {}
         all_in_sync = True
@@ -1185,7 +1504,11 @@ class ServiceController:
         }
 
     def get_status_cached(self) -> dict[str, Any]:
-        """Return a read-only, cached snapshot without writing disk or blocking on mutations."""
+        """
+        Return a read-only, cached snapshot without writing disk or blocking on mutations.
+
+        """
+
         with self._metrics_lock:
             now = time.monotonic()
             if (
@@ -1204,7 +1527,11 @@ class ServiceController:
             return dict(snapshot)
 
     def refresh_status(self, updated_by: str = "cli") -> dict[str, Any]:
-        """Inspect Docker and persist a refreshed snapshot without altering desired flags."""
+        """
+        Inspect Docker and persist a refreshed snapshot without altering desired flags.
+
+        """
+
         with self._lock, _state_file_lock(self._state_path):
             existing = load_state_file(self._state_path)
             desired = _normalize_desired(existing.get("desired"))
@@ -1214,7 +1541,11 @@ class ServiceController:
             return snapshot
 
     def _inspect_and_validate_container(self, container_name: str) -> dict[str, Any] | None:
-        """Inspect a container and validate its Compose project label when present."""
+        """
+        Inspect a container and validate its Compose project label when present.
+
+        """
+
         inspect_data = self._backend.inspect_container(container_name)
         if inspect_data is None:
             return None
@@ -1222,7 +1553,11 @@ class ServiceController:
         return inspect_data
 
     def _wait_for_stage_healthy(self, stage: tuple[str, ...]) -> None:
-        """Poll containers in a stage until all report ``healthy`` (or fail fast)."""
+        """
+        Poll containers in a stage until all report ``healthy`` (or fail fast).
+
+        """
+
         deadline = time.monotonic() + self._health_timeout_seconds
         pending = set(stage)
 
@@ -1266,7 +1601,11 @@ class ServiceController:
         dry_run: bool,
         only_if_needed: bool = False,
     ) -> list[str]:
-        """Start one group in staged order, optionally skipping already-running containers."""
+        """
+        Start one group in staged order, optionally skipping already-running containers.
+
+        """
+
         actions: list[str] = []
         for stage_index, stage in enumerate(group.start_stages):
             present_containers: list[str] = []
@@ -1309,7 +1648,11 @@ class ServiceController:
         dry_run: bool,
         only_if_needed: bool = False,
     ) -> list[str]:
-        """Stop one group in reverse staged order, optionally skipping stopped containers."""
+        """
+        Stop one group in reverse staged order, optionally skipping stopped containers.
+
+        """
+
         actions: list[str] = []
         for stage in group.stop_stages:
             for container_name in stage:
@@ -1339,7 +1682,11 @@ class ServiceController:
         updated_by: str,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Start or stop one or more optional groups and persist synchronized state."""
+        """
+        Start or stop one or more optional groups and persist synchronized state.
+
+        """
+
         targets = resolve_target_groups(group_names)
         with self._lock, _state_file_lock(self._state_path):
             existing = load_state_file(self._state_path)
@@ -1383,7 +1730,11 @@ class ServiceController:
         updated_by: str,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Refresh state from Docker, or reconcile Docker containers to match saved ``desired``."""
+        """
+        Refresh state from Docker, or reconcile Docker containers to match saved ``desired``.
+
+        """
+
         with self._lock, _state_file_lock(self._state_path):
             existing = load_state_file(self._state_path)
             desired = _normalize_desired(existing.get("desired"))
@@ -1429,8 +1780,20 @@ class ServiceController:
                 self._invalidate_metrics_cache()
 
 
+# %% [markdown]
+# ## 8. Private HTTP Control API
+#
+# `Host`/CSRF/token validation and stdlib HTTP handler for `/api/control/*` endpoints.
+
+# %% 8.1 build_allowed_hosts
+
+
 def build_allowed_hosts(dashboard_hostname: str, dashboard_port: int) -> set[str]:
-    """Compute lowercase allowed ``Host`` hostnames (without port) for DNS-rebinding defense."""
+    """
+    Compute lowercase allowed ``Host`` hostnames (without port) for DNS-rebinding defense.
+
+    """
+
     hosts = {"localhost", "127.0.0.1", "::1"}
     raw = dashboard_hostname.strip()
     if raw and not raw.startswith(":"):
@@ -1441,13 +1804,23 @@ def build_allowed_hosts(dashboard_hostname: str, dashboard_port: int) -> set[str
     return hosts
 
 
+# %% 8.2 _extract_hostname
+
+
 def _extract_hostname(host_header: str) -> str:
-    """Extract lowercase hostname from an HTTP ``Host`` or URL authority header."""
+    """
+    Extract lowercase hostname from an HTTP ``Host`` or URL authority header.
+
+    """
+
     raw = host_header.strip()
     if not raw:
         return ""
     parsed = urlparse(f"//{raw}")
     return (parsed.hostname or "").lower()
+
+
+# %% 8.3 make_api_handler
 
 
 def make_api_handler(
@@ -1457,21 +1830,35 @@ def make_api_handler(
     allowed_hosts: set[str] | None = None,
     require_csrf_header: bool = False,
 ) -> type[BaseHTTPRequestHandler]:
-    """Build an HTTP request handler class bound to ``controller``."""
+    """
+    Build an HTTP request handler class bound to ``controller``.
+
+    """
 
     normalized_hosts = {h.lower() for h in allowed_hosts} if allowed_hosts else None
 
     class ControlRequestHandler(BaseHTTPRequestHandler):
-        """HTTP handler exposing the private dashboard optional-services API."""
+        """
+        HTTP handler exposing the private dashboard optional-services API.
+
+        """
 
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:
-            """Emit concise single-line logs to stderr."""
+            """
+            Emit concise single-line logs to stderr.
+
+            """
+
             sys.stderr.write(f"[stack-control] {self.address_string()} - {format % args}\n")
 
         def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
-            """Serialize and write a JSON response with ``no-store`` caching."""
+            """
+            Serialize and write a JSON response with ``no-store`` caching.
+
+            """
+
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             try:
                 self.send_response(int(status))
@@ -1484,7 +1871,11 @@ def make_api_handler(
                 return
 
         def _drain_request_body(self) -> bool:
-            """Read and discard bounded POST bodies so HTTP/1.1 keep-alive stays clean."""
+            """
+            Read and discard bounded POST bodies so HTTP/1.1 keep-alive stays clean.
+
+            """
+
             raw_len = self.headers.get("Content-Length")
             if not raw_len:
                 return True
@@ -1505,7 +1896,11 @@ def make_api_handler(
             return True
 
         def _authorize_request(self, *, is_post: bool) -> bool:
-            """Validate token auth, DNS-rebinding ``Host``, and CSRF headers/origin."""
+            """
+            Validate token auth, DNS-rebinding ``Host``, and CSRF headers/origin.
+
+            """
+
             if auth_token:
                 supplied = self.headers.get(CONTROL_TOKEN_HEADER, "")
                 if not hmac.compare_digest(supplied, auth_token):
@@ -1540,7 +1935,11 @@ def make_api_handler(
             return True
 
         def do_GET(self) -> None:
-            """Handle read-only ``GET /api/control/status`` and ``GET /api/control/metrics``."""
+            """
+            Handle read-only ``GET /api/control/status`` and ``GET /api/control/metrics``.
+
+            """
+
             if not self._authorize_request(is_post=False):
                 return
             parsed = urlparse(self.path)
@@ -1565,7 +1964,11 @@ def make_api_handler(
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
 
         def do_POST(self) -> None:
-            """Handle group start/stop and sync POST endpoints."""
+            """
+            Handle group start/stop and sync POST endpoints.
+
+            """
+
             if not self._drain_request_body():
                 return
             if not self._authorize_request(is_post=True):
@@ -1601,8 +2004,20 @@ def make_api_handler(
     return ControlRequestHandler
 
 
+# %% [markdown]
+# ## 9. Output Formatting
+#
+# Human-readable terminal tables for group status and live container metrics.
+
+# %% 9.1 format_status_table
+
+
 def format_status_table(snapshot: dict[str, Any]) -> str:
-    """Format a human-readable status summary for terminal output."""
+    """
+    Format a human-readable status summary for terminal output.
+
+    """
+
     lines = [
         f"Project: {snapshot['project']} | Updated: {snapshot['updated_at']} "
         f"(by {snapshot['updated_by']}) | In sync: {'yes' if snapshot['in_sync'] else 'NO'}",
@@ -1623,8 +2038,15 @@ def format_status_table(snapshot: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# %% 9.2 _format_bytes_human
+
+
 def _format_bytes_human(num_bytes: int | None) -> str:
-    """Format byte counts into concise human-readable strings."""
+    """
+    Format byte counts into concise human-readable strings.
+
+    """
+
     if num_bytes is None:
         return "n/a"
     value = float(num_bytes)
@@ -1635,8 +2057,15 @@ def _format_bytes_human(num_bytes: int | None) -> str:
     return f"{value:.1f} TiB"
 
 
+# %% 9.3 format_metrics_table
+
+
 def format_metrics_table(payload: dict[str, Any]) -> str:
-    """Format a human-readable live metrics summary for terminal output."""
+    """
+    Format a human-readable live metrics summary for terminal output.
+
+    """
+
     totals = payload["totals"]
     ollama = payload["ollama"]
     vram_label = (
@@ -1661,8 +2090,20 @@ def format_metrics_table(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# %% [markdown]
+# ## 10. CLI & Entrypoint
+#
+# Subcommand parser, startup reconciliation loop, output dispatcher, and script guard.
+
+# %% 10.1 build_parser
+
+
 def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI argument parser for ``manage_services.py``."""
+    """
+    Build the CLI argument parser for ``manage_services.py``.
+
+    """
+
     valid_group_help = ", ".join([*SERVICE_GROUPS.keys(), "all"])
     parser = argparse.ArgumentParser(
         description="Manage optional MyHub (localai) Docker service groups independently."
@@ -1759,17 +2200,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# %% 10.2 reconcile_on_startup
+
+
 def reconcile_on_startup(
     controller: ServiceController,
     *,
     max_attempts: int = 10,
     retry_delay_seconds: float = 3.0,
 ) -> bool:
-    """Reconcile optional containers to saved ``desired`` state with retries on boot.
+    """
+    Reconcile optional containers to saved ``desired`` state with retries on boot.
 
     Returns ``True`` when reconciliation succeeds, or ``False`` if all retries fail or the
     state file is corrupt (to avoid auto-starting every group from fallback defaults).
+
     """
+
     _, corrupted = load_state_file_checked(controller.state_path, backup_on_error=True)
     if corrupted:
         sys.stderr.write(
@@ -1801,8 +2248,15 @@ def reconcile_on_startup(
     return False
 
 
+# %% 10.3 _print_result
+
+
 def _print_result(payload: dict[str, Any], as_json: bool) -> None:
-    """Write either JSON or human-readable output for CLI commands."""
+    """
+    Write either JSON or human-readable output for CLI commands.
+
+    """
+
     if as_json:
         sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         return
@@ -1817,8 +2271,15 @@ def _print_result(payload: dict[str, Any], as_json: bool) -> None:
     sys.stdout.write(format_status_table(payload) + "\n")
 
 
+# %% 10.4 main
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run the CLI or private API server based on parsed arguments."""
+    """
+    Run the CLI or private API server based on parsed arguments.
+
+    """
+
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -1920,6 +2381,8 @@ def main(argv: list[str] | None = None) -> int:
 
     return 0
 
+
+# %% 10.5 Script Entrypoint
 
 if __name__ == "__main__":
     raise SystemExit(main())
