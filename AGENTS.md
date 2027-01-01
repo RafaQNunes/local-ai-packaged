@@ -1,11 +1,26 @@
 # AGENTS.md
 
-Guidance for coding agents in this repository (`CLAUDE.md` delegates here via `@AGENTS.md`).
-Architecture map & runbook: [`docs/codebase-map/INDEX.md`](docs/codebase-map/INDEX.md) (stores, secrets & commands in [`08-key-concepts.md`](docs/codebase-map/08-key-concepts.md); host folders & Docker volumes inventory in [`docs/folders-and-volumes.md`](docs/folders-and-volumes.md)).
+Guidance for coding agents in this repository. Architecture map & runbook:
+
+- [`docs/codebase-map/INDEX.md`](docs/codebase-map/INDEX.md)
+- Stores, secrets & commands in [`08-key-concepts.md`](docs/codebase-map/08-key-concepts.md)
+- Host folders & Docker volumes inventory in [`docs/folders-and-volumes.md`](docs/folders-and-volumes.md).
 
 ## Overview
 
-Docker Compose (`-p localai`) self-hosted AI stack: **Supabase** (`./supabase/docker/docker-compose.yml`), **Ollama**, **Bifrost AI Gateway**, **n8n**, **Open WebUI**, **Langflow**, **Qdrant**, **Neo4j**, **SearXNG**, **Langfuse v4** (`langfuse-web`, `langfuse-worker`, `postgres:17`, `clickhouse:26.8-alpine`, `minio`), shared **Valkey/Redis**, and **Caddy** (reverse proxy + static `dashboard/`).
+Docker Compose (`-p localai`) self-hosted AI stack:
+
+- **Supabase** (`./supabase/docker/docker-compose.yml`)
+- **Ollama**, **Bifrost AI Gateway**
+- **n8n**
+- **Open WebUI**
+- **Langflow**
+- **Qdrant**
+- **Neo4j**
+- **SearXNG**
+- **Langfuse v4** (`langfuse-web`, `langfuse-worker`, `postgres:17`, `clickhouse:26.8-alpine`, `minio`)
+- **Valkey/Redis** (shared DB `/0` for SearXNG + Langfuse)
+- **Caddy** (reverse proxy + static `dashboard/`)
 
 ## Directory Layout (3-Bucket Architecture)
 
