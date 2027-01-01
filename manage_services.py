@@ -39,7 +39,6 @@ It supports two execution modes:
 # `docker-socket-proxy`.
 
 # %% 0.1 Imports
-
 from __future__ import annotations
 
 import argparse
@@ -70,14 +69,11 @@ from urllib.parse import parse_qs, quote, urlparse
 # Project identifiers, default state-file resolution, timeouts, headers, and unit tables.
 
 # %% 1.1 Project & Schema Constants
-
 PROJECT_NAME = "localai"
 SCHEMA_VERSION = 1
 
 
 # %% 1.2 _resolve_default_state_file
-
-
 def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
     """
     Resolve the default host-CLI state snapshot path from ``DATA_DIR`` (env > ``.env`` > ``./data``).
@@ -129,7 +125,6 @@ def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
 
 
 # %% 1.3 Network, Timeout & Security Defaults
-
 DEFAULT_STATE_FILE = _resolve_default_state_file()
 DEFAULT_PROXY_URL = "http://docker-socket-proxy:2375"
 DEFAULT_OLLAMA_URL = "http://ollama:11434"
@@ -150,7 +145,6 @@ STATS_MAX_WORKERS = 8
 MIN_HEALTH_POLL_SECONDS = 0.05
 
 # %% 1.4 Profile & Size Parsing Constants
-
 OLLAMA_SERVICE_TO_PROFILE: dict[str, str] = {
     "ollama-gpu": "gpu-nvidia",
     "ollama-cpu": "cpu",
@@ -176,8 +170,6 @@ HUMAN_BYTES_PATTERN = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)\s*$")
 # Group definitions, allowed/excluded container sets, custom error type, and backend protocol.
 
 # %% 2.1 ServiceGroup
-
-
 @dataclass(frozen=True)
 class ServiceGroup:
     """
@@ -212,7 +204,6 @@ class ServiceGroup:
 
 
 # %% 2.2 SERVICE_GROUPS Catalog
-
 SERVICE_GROUPS: dict[str, ServiceGroup] = {
     "neo4j": ServiceGroup(
         name="neo4j",
@@ -279,7 +270,6 @@ SERVICE_GROUPS: dict[str, ServiceGroup] = {
 }
 
 # %% 2.3 Container Allow/Exclude Lists
-
 ALLOWED_CONTAINERS: frozenset[str] = frozenset(
     container for group in SERVICE_GROUPS.values() for container in group.containers
 )
@@ -301,8 +291,6 @@ EXCLUDED_SHARED_CONTAINERS: frozenset[str] = frozenset(
 
 
 # %% 2.4 ControlError
-
-
 class ControlError(RuntimeError):
     """
     Raised when a service control request fails validation or execution.
@@ -324,8 +312,6 @@ class ControlError(RuntimeError):
 
 
 # %% 2.5 ContainerBackend Protocol
-
-
 class ContainerBackend(Protocol):
     """
     Backend protocol for inspecting, starting, stopping, and collecting metrics.
@@ -363,8 +349,6 @@ class ContainerBackend(Protocol):
 # Container whitelist/project validation, state normalization, CPU/RAM math, and Ollama VRAM query.
 
 # %% 3.1 _validate_container_allowed
-
-
 def _validate_container_allowed(container_name: str) -> None:
     """
     Ensure ``container_name`` belongs to the optional-group whitelist.
@@ -379,8 +363,6 @@ def _validate_container_allowed(container_name: str) -> None:
 
 
 # %% 3.2 _validate_project_label
-
-
 def _validate_project_label(container_name: str, inspect_data: dict[str, Any]) -> None:
     """
     Ensure the inspected container belongs to the ``localai`` Compose project.
@@ -399,8 +381,6 @@ def _validate_project_label(container_name: str, inspect_data: dict[str, Any]) -
 
 
 # %% 3.3 _extract_container_state
-
-
 def _extract_container_state(inspect_data: dict[str, Any] | None) -> dict[str, Any]:
     """
     Normalize Docker inspect data into a compact status dictionary.
@@ -442,8 +422,6 @@ def _extract_container_state(inspect_data: dict[str, Any] | None) -> dict[str, A
 
 
 # %% 3.4 _summarize_group_status
-
-
 def _summarize_group_status(container_states: dict[str, dict[str, Any]]) -> str:
     """
     Compute aggregate group state from individual container states.
@@ -462,8 +440,6 @@ def _summarize_group_status(container_states: dict[str, dict[str, Any]]) -> str:
 
 
 # %% 3.5 _compute_cpu_percent
-
-
 def _compute_cpu_percent(stats: dict[str, Any]) -> float:
     """
     Calculate Docker container CPU percentage from a single stats snapshot.
@@ -505,8 +481,6 @@ def _compute_cpu_percent(stats: dict[str, Any]) -> float:
 
 
 # %% 3.6 _compute_mem_bytes
-
-
 def _compute_mem_bytes(stats: dict[str, Any]) -> tuple[int, int | None]:
     """
     Extract effective RAM usage (``usage - inactive_file``) and limit in bytes.
@@ -535,8 +509,6 @@ def _compute_mem_bytes(stats: dict[str, Any]) -> tuple[int, int | None]:
 
 
 # %% 3.7 _parse_human_bytes
-
-
 def _parse_human_bytes(raw: str) -> int:
     """
     Parse a human-readable Docker size token (e.g., ``308.7MiB``) into integer bytes.
@@ -553,8 +525,6 @@ def _parse_human_bytes(raw: str) -> int:
 
 
 # %% 3.8 _parse_health_from_status_text
-
-
 def _parse_health_from_status_text(status_text: str) -> str | None:
     """
     Extract container health string from ``docker ps`` status text if present.
@@ -569,8 +539,6 @@ def _parse_health_from_status_text(status_text: str) -> str | None:
 
 
 # %% 3.9 _detect_profile_from_containers
-
-
 def _detect_profile_from_containers(
     containers: dict[str, dict[str, Any]],
 ) -> tuple[str, str | None]:
@@ -594,8 +562,6 @@ def _detect_profile_from_containers(
 
 
 # %% 3.10 fetch_ollama_ps
-
-
 def fetch_ollama_ps(
     ollama_url: str = DEFAULT_OLLAMA_URL,
     timeout_seconds: float = DEFAULT_OLLAMA_TIMEOUT_SECONDS,
@@ -653,8 +619,6 @@ def fetch_ollama_ps(
 # Host-mode backend invoking the local `docker` binary for inspect, start, stop, and stats.
 
 # %% 4.1 DockerCliBackend
-
-
 class DockerCliBackend:
     """
     Container backend backed by the local ``docker`` CLI binary.
@@ -864,8 +828,6 @@ class DockerCliBackend:
 # Container-mode backend talking to `tecnativa/docker-socket-proxy` over HTTP.
 
 # %% 5.1 DockerProxyBackend
-
-
 class DockerProxyBackend:
     """
     Container backend talking to ``tecnativa/docker-socket-proxy`` over HTTP.
@@ -1071,8 +1033,6 @@ class DockerProxyBackend:
 # Group expansion, corruption backup, cross-process locking, and atomic `services-state.json` writes.
 
 # %% 6.1 resolve_target_groups
-
-
 def resolve_target_groups(targets: list[str]) -> list[str]:
     """
     Expand and deduplicate CLI/API group targets, supporting ``all``.
@@ -1104,8 +1064,6 @@ def resolve_target_groups(targets: list[str]) -> list[str]:
 
 
 # %% 6.2 default_desired_state
-
-
 def default_desired_state() -> dict[str, bool]:
     """
     Return the default desired state with every optional group enabled.
@@ -1116,8 +1074,6 @@ def default_desired_state() -> dict[str, bool]:
 
 
 # %% 6.3 _backup_corrupt_state_file
-
-
 def _backup_corrupt_state_file(state_path: Path) -> Path | None:
     """
     Copy a corrupt state file aside with a UTC timestamp suffix for inspection.
@@ -1134,8 +1090,6 @@ def _backup_corrupt_state_file(state_path: Path) -> Path | None:
 
 
 # %% 6.4 load_state_file_checked
-
-
 def load_state_file_checked(
     state_path: Path, *, backup_on_error: bool = False
 ) -> tuple[dict[str, Any], bool]:
@@ -1175,8 +1129,6 @@ def load_state_file_checked(
 
 
 # %% 6.5 load_state_file
-
-
 def load_state_file(state_path: Path) -> dict[str, Any]:
     """
     Load the persisted dashboard state JSON, falling back to defaults if absent or corrupt.
@@ -1188,8 +1140,6 @@ def load_state_file(state_path: Path) -> dict[str, Any]:
 
 
 # %% 6.6 _normalize_desired
-
-
 def _normalize_desired(raw_desired: Any) -> dict[str, bool]:
     """
     Normalize persisted desired flags strictly against the current group catalog.
@@ -1220,8 +1170,6 @@ def _normalize_desired(raw_desired: Any) -> dict[str, bool]:
 
 
 # %% 6.7 _state_file_lock
-
-
 @contextlib.contextmanager
 def _state_file_lock(state_path: Path) -> Generator[None]:
     """
@@ -1255,8 +1203,6 @@ def _state_file_lock(state_path: Path) -> Generator[None]:
 
 
 # %% 6.8 write_state_atomic
-
-
 def write_state_atomic(state_path: Path, payload: dict[str, Any]) -> None:
     """
     Atomically write the state snapshot JSON to disk with ``fsync`` durability.
@@ -1281,8 +1227,6 @@ def write_state_atomic(state_path: Path, payload: dict[str, Any]) -> None:
 
 
 # %% 6.9 _utc_now_iso
-
-
 def _utc_now_iso() -> str:
     """
     Return the current UTC timestamp formatted as ISO-8601.
@@ -1298,8 +1242,6 @@ def _utc_now_iso() -> str:
 # Orchestrates cached read-only metrics, staged start/stop operations, and desired-state sync.
 
 # %% 7.1 ServiceController
-
-
 class ServiceController:
     """
     Coordinates staged start/stop operations and synchronized state persistence.
@@ -1786,8 +1728,6 @@ class ServiceController:
 # `Host`/CSRF/token validation and stdlib HTTP handler for `/api/control/*` endpoints.
 
 # %% 8.1 build_allowed_hosts
-
-
 def build_allowed_hosts(dashboard_hostname: str, dashboard_port: int) -> set[str]:
     """
     Compute lowercase allowed ``Host`` hostnames (without port) for DNS-rebinding defense.
@@ -1805,8 +1745,6 @@ def build_allowed_hosts(dashboard_hostname: str, dashboard_port: int) -> set[str
 
 
 # %% 8.2 _extract_hostname
-
-
 def _extract_hostname(host_header: str) -> str:
     """
     Extract lowercase hostname from an HTTP ``Host`` or URL authority header.
@@ -1821,8 +1759,6 @@ def _extract_hostname(host_header: str) -> str:
 
 
 # %% 8.3 make_api_handler
-
-
 def make_api_handler(
     controller: ServiceController,
     *,
@@ -2010,8 +1946,6 @@ def make_api_handler(
 # Human-readable terminal tables for group status and live container metrics.
 
 # %% 9.1 format_status_table
-
-
 def format_status_table(snapshot: dict[str, Any]) -> str:
     """
     Format a human-readable status summary for terminal output.
@@ -2039,8 +1973,6 @@ def format_status_table(snapshot: dict[str, Any]) -> str:
 
 
 # %% 9.2 _format_bytes_human
-
-
 def _format_bytes_human(num_bytes: int | None) -> str:
     """
     Format byte counts into concise human-readable strings.
@@ -2058,8 +1990,6 @@ def _format_bytes_human(num_bytes: int | None) -> str:
 
 
 # %% 9.3 format_metrics_table
-
-
 def format_metrics_table(payload: dict[str, Any]) -> str:
     """
     Format a human-readable live metrics summary for terminal output.
@@ -2096,8 +2026,6 @@ def format_metrics_table(payload: dict[str, Any]) -> str:
 # Subcommand parser, startup reconciliation loop, output dispatcher, and script guard.
 
 # %% 10.1 build_parser
-
-
 def build_parser() -> argparse.ArgumentParser:
     """
     Build the CLI argument parser for ``manage_services.py``.
@@ -2201,8 +2129,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 # %% 10.2 reconcile_on_startup
-
-
 def reconcile_on_startup(
     controller: ServiceController,
     *,
@@ -2249,8 +2175,6 @@ def reconcile_on_startup(
 
 
 # %% 10.3 _print_result
-
-
 def _print_result(payload: dict[str, Any], as_json: bool) -> None:
     """
     Write either JSON or human-readable output for CLI commands.
@@ -2272,8 +2196,6 @@ def _print_result(payload: dict[str, Any], as_json: bool) -> None:
 
 
 # %% 10.4 main
-
-
 def main(argv: list[str] | None = None) -> int:
     """
     Run the CLI or private API server based on parsed arguments.
@@ -2383,6 +2305,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 # %% 10.5 Script Entrypoint
-
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -18,7 +18,6 @@ optional-services dashboard snapshot.
 # refreshes the optional-services dashboard snapshot.
 
 # %% 0.1 Imports
-
 from __future__ import annotations
 
 import argparse
@@ -45,7 +44,6 @@ from pathlib import Path
 # Profiles, secret defaults, `data/` layout paths, dashboard maps, and validation regexes.
 
 # %% 1.1 Core Stack & Profile Constants
-
 REPO_ROOT: Path = Path(__file__).resolve().parent
 VALID_PROFILES: tuple[str, ...] = ("cpu", "gpu-nvidia", "gpu-amd", "none")
 CONFIRM_YES_VALUES: frozenset[str] = frozenset({"y", "yes", "s", "sim"})
@@ -60,7 +58,6 @@ OPTIONAL_SUPABASE_ONLY_KEYS: frozenset[str] = frozenset(
 )
 
 # %% 1.2 Example Secret Defaults
-
 EXAMPLE_SECRET_DEFAULTS: dict[str, frozenset[str]] = {
     "N8N_ENCRYPTION_KEY": frozenset({"super-secret-key"}),
     "N8N_USER_MANAGEMENT_JWT_SECRET": frozenset({"even-more-secret"}),
@@ -97,7 +94,6 @@ EXAMPLE_SECRET_DEFAULTS: dict[str, frozenset[str]] = {
 }
 
 # %% 1.3 Data Layout & Config Paths
-
 SUPABASE_JWT_TTL_SECONDS: int = 315_360_000  # 10 years
 DEFAULT_DATA_DIR_NAME: str = "data"
 DATA_SUBDIRS: tuple[str, ...] = (
@@ -116,7 +112,6 @@ SEARXNG_BASE_CONFIG_PATH: Path = Path("config") / "searxng" / "settings-base.yml
 INITIALIZED_DATA_DIRS: tuple[Path, ...] = (Path("supabase") / "docker" / "volumes" / "db" / "data",)
 
 # %% 1.4 Dashboard & Volume Mapping Constants
-
 PUBLIC_HOSTNAME_KEYS: tuple[str, ...] = (
     "DASHBOARD_HOSTNAME",
     "N8N_HOSTNAME",
@@ -150,7 +145,6 @@ EXISTING_DATA_VOLUME_HINTS: tuple[str, ...] = (
 )
 
 # %% 1.5 Compiled Regex & Placeholder Constants
-
 COMPOSE_VAR_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+)")
 COMPOSE_BARE_ENV_PATTERN = re.compile(r"^\s*-\s+([A-Z][A-Z0-9_]+)\s*$", re.MULTILINE)
 HEX_64_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
@@ -173,8 +167,6 @@ LANGFUSE_KEY_PLACEHOLDERS: tuple[str, ...] = (
 # Stdout/stderr emitters, subprocess runner, and Docker Compose binary detection.
 
 # %% 2.1 _emit
-
-
 def _emit(message: str) -> None:
     """
     Write a single informational line to stdout.
@@ -184,8 +176,6 @@ def _emit(message: str) -> None:
 
 
 # %% 2.2 _emit_error
-
-
 def _emit_error(message: str) -> None:
     """
     Write a single error line to stderr.
@@ -195,8 +185,6 @@ def _emit_error(message: str) -> None:
 
 
 # %% 2.3 run_command
-
-
 def run_command(
     cmd: list[str],
     cwd: Path | str | None = None,
@@ -220,8 +208,6 @@ def run_command(
 
 
 # %% 2.4 get_compose_cmd
-
-
 def get_compose_cmd() -> list[str]:
     """
     Detect whether ``docker compose`` (plugin) or ``docker-compose`` is available.
@@ -256,8 +242,6 @@ def get_compose_cmd() -> list[str]:
 # Secure permission handling, inline-comment stripping, `.env` parsing, and atomic updates.
 
 # %% 3.1 _chmod_owner_only
-
-
 def _chmod_owner_only(path: Path) -> None:
     """
     Restrict file permissions to ``0o600`` on POSIX hosts (no-op on Windows).
@@ -271,8 +255,6 @@ def _chmod_owner_only(path: Path) -> None:
 
 
 # %% 3.2 _strip_unquoted_inline_comment
-
-
 def _strip_unquoted_inline_comment(value: str) -> str:
     """
     Remove an unquoted trailing `` # comment`` from an env value.
@@ -286,8 +268,6 @@ def _strip_unquoted_inline_comment(value: str) -> str:
 
 
 # %% 3.3 parse_env_file
-
-
 def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
     """
     Parse active ``KEY=VALUE`` pairs from an env file, stripping surrounding quotes and BOM.
@@ -321,8 +301,6 @@ def parse_env_file(path: Path | str = ".env") -> dict[str, str]:
 
 
 # %% 3.4 set_env_value
-
-
 def set_env_value(
     env_path: Path | str,
     key: str,
@@ -389,8 +367,6 @@ def set_env_value(
 # Resolves and synchronizes `STACK_PROFILE` in `.env` as the single source of truth.
 
 # %% 4.1 _prompt_for_profile
-
-
 def _prompt_for_profile(
     prompt_fn: Callable[[str], str],
 ) -> str:
@@ -436,8 +412,6 @@ def _prompt_for_profile(
 
 
 # %% 4.2 resolve_and_sync_stack_profile
-
-
 def resolve_and_sync_stack_profile(
     cli_profile: str | None,
     env_path: Path | str = ".env",
@@ -575,8 +549,6 @@ def resolve_and_sync_stack_profile(
 # Validates raw Langfuse v4 public/secret key pairs without printing secret values.
 
 # %% 5.1 validate_langfuse_key_pair
-
-
 def validate_langfuse_key_pair(
     public_key: str,
     secret_key: str,
@@ -650,8 +622,6 @@ def validate_langfuse_key_pair(
 # Symlink/junction guards, root containment checks, `DATA_DIR` resolution, and directory creation.
 
 # %% 6.1 _reject_symlinks_in_path
-
-
 def _reject_symlinks_in_path(
     raw_path: Path, *, base: Path | None = None, raw_base: Path | None = None
 ) -> None:
@@ -694,8 +664,6 @@ def _reject_symlinks_in_path(
 
 
 # %% 6.2 _resolve_repo_file
-
-
 def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
     """
     Resolve a repository-local file path and reject symlinks, junctions, or escapes.
@@ -728,8 +696,6 @@ def _resolve_repo_file(path: Path | str, repo_root: Path | None = None) -> Path:
 
 
 # %% 6.3 _resolve_allowed_file
-
-
 def _resolve_allowed_file(
     path: Path | str,
     *,
@@ -777,8 +743,6 @@ def _resolve_allowed_file(
 
 
 # %% 6.4 _display_path
-
-
 def _display_path(target: Path, repo_root: Path | None = None) -> str:
     """
     Format ``target`` relative to ``repo_root`` when contained, else as an absolute string.
@@ -800,8 +764,6 @@ def _display_path(target: Path, repo_root: Path | None = None) -> str:
 
 
 # %% 6.5 resolve_data_dir
-
-
 def resolve_data_dir(
     env_path: Path | str = ".env",
     *,
@@ -850,32 +812,24 @@ def resolve_data_dir(
 
 
 # %% 6.6 bifrost_runtime_config_path
-
-
 def bifrost_runtime_config_path(data_dir: Path) -> Path:
     """Return the generated Bifrost runtime config path inside ``data_dir``."""
     return data_dir / "runtime" / "bifrost" / "config.json"
 
 
 # %% 6.7 searxng_runtime_settings_path
-
-
 def searxng_runtime_settings_path(data_dir: Path) -> Path:
     """Return the generated SearXNG runtime settings path inside ``data_dir``."""
     return data_dir / "runtime" / "searxng" / "settings.yml"
 
 
 # %% 6.8 dashboard_runtime_config_path
-
-
 def dashboard_runtime_config_path(data_dir: Path) -> Path:
     """Return the generated dashboard ``config.json`` path inside ``data_dir``."""
     return data_dir / "runtime" / "dashboard" / "config.json"
 
 
 # %% 6.9 ensure_data_directories
-
-
 def ensure_data_directories(
     data_dir: Path,
     *,
@@ -924,8 +878,6 @@ def ensure_data_directories(
 # Generates gitignored runtime configs for Bifrost, `STACK_CONTROL_TOKEN`, and the dashboard.
 
 # %% 7.1 ensure_bifrost_config
-
-
 def ensure_bifrost_config(
     config_path: Path | str = "data/runtime/bifrost/config.json",
     base_path: Path | str = BIFROST_BASE_CONFIG_PATH,
@@ -968,8 +920,6 @@ def ensure_bifrost_config(
 
 
 # %% 7.2 ensure_stack_control_token
-
-
 def ensure_stack_control_token(
     env_path: Path | str = ".env",
     *,
@@ -1009,8 +959,6 @@ def ensure_stack_control_token(
 
 
 # %% 7.3 generate_dashboard_config
-
-
 def generate_dashboard_config(
     *,
     environment: str = "private",
@@ -1073,8 +1021,6 @@ def generate_dashboard_config(
 # Reads/toggles Bifrost's `otel` plugin config, checks container state, and recreates `bifrost`.
 
 # %% 8.1 get_bifrost_otel_enabled
-
-
 def get_bifrost_otel_enabled(
     config_path: Path | str = "data/runtime/bifrost/config.json",
     *,
@@ -1112,8 +1058,6 @@ def get_bifrost_otel_enabled(
 
 
 # %% 8.2 get_bifrost_otel_collector_url
-
-
 def get_bifrost_otel_collector_url(
     config_path: Path | str = "data/runtime/bifrost/config.json",
     *,
@@ -1155,8 +1099,6 @@ def get_bifrost_otel_collector_url(
 
 
 # %% 8.3 _normalize_langfuse_otel_collector_url
-
-
 def _normalize_langfuse_otel_collector_url(url: str) -> str:
     """
     Ensure a Langfuse OTel HTTP ``collector_url`` includes the required ``/v1/traces`` suffix.
@@ -1180,8 +1122,6 @@ def _normalize_langfuse_otel_collector_url(url: str) -> str:
 
 
 # %% 8.4 set_bifrost_otel_enabled
-
-
 def set_bifrost_otel_enabled(
     config_path: Path | str = "data/runtime/bifrost/config.json",
     *,
@@ -1258,8 +1198,6 @@ def set_bifrost_otel_enabled(
 
 
 # %% 8.5 _is_docker_daemon_running
-
-
 def _is_docker_daemon_running() -> bool:
     """
     Return ``True`` when the Docker daemon responds to ``docker info``.
@@ -1281,8 +1219,6 @@ def _is_docker_daemon_running() -> bool:
 
 
 # %% 8.6 _container_exists
-
-
 def _container_exists(container_name: str) -> bool:
     """
     Return ``True`` when a Docker container with ``container_name`` exists.
@@ -1304,8 +1240,6 @@ def _container_exists(container_name: str) -> bool:
 
 
 # %% 8.7 _is_container_running
-
-
 def _is_container_running(container_name: str) -> bool:
     """
     Return ``True`` when ``container_name`` exists and is currently running.
@@ -1327,8 +1261,6 @@ def _is_container_running(container_name: str) -> bool:
 
 
 # %% 8.8 apply_bifrost_langfuse_config
-
-
 def apply_bifrost_langfuse_config(
     *,
     environment: str = "private",
@@ -1473,8 +1405,6 @@ def apply_bifrost_langfuse_config(
 # Signs Supabase HS256 JWTs, generates fresh stack secrets, initializes `.env`, and validates invariants.
 
 # %% 9.1 _base64url_encode
-
-
 def _base64url_encode(raw: bytes) -> str:
     """
     Encode raw bytes using unpadded URL-safe Base64 for JWT segments.
@@ -1491,8 +1421,6 @@ def _base64url_encode(raw: bytes) -> str:
 
 
 # %% 9.2 sign_supabase_jwt
-
-
 def sign_supabase_jwt(
     jwt_secret: str,
     role: str,
@@ -1530,8 +1458,6 @@ def sign_supabase_jwt(
 
 
 # %% 9.3 generate_env_secrets
-
-
 def generate_env_secrets() -> dict[str, str]:
     """
     Generate a fresh, format-valid mapping of stack secrets and paired Supabase JWTs.
@@ -1572,8 +1498,6 @@ def generate_env_secrets() -> dict[str, str]:
 
 
 # %% 9.4 _find_existing_docker_volumes
-
-
 def _find_existing_docker_volumes() -> list[str]:
     """
     Return existing ``localai_*`` data volumes if Docker is reachable.
@@ -1598,8 +1522,6 @@ def _find_existing_docker_volumes() -> list[str]:
 
 
 # %% 9.5 find_initialized_data_dirs
-
-
 def find_initialized_data_dirs(repo_root: Path | str = ".") -> list[Path]:
     """
     Find persistent database directories that already contain initialized data.
@@ -1622,8 +1544,6 @@ def find_initialized_data_dirs(repo_root: Path | str = ".") -> list[Path]:
 
 
 # %% 9.6 init_env_file
-
-
 def init_env_file(
     template_path: Path | str = ".env.example",
     output_path: Path | str = ".env",
@@ -1708,8 +1628,6 @@ def init_env_file(
 
 
 # %% 9.7 validate_env_file
-
-
 def validate_env_file(environment: str = "private", env_path: Path | str = ".env") -> None:
     """
     Validate that root ``.env`` exists and check critical secret/config invariants.
@@ -1843,8 +1761,6 @@ def validate_env_file(environment: str = "private", env_path: Path | str = ".env
 # Manages sparse Supabase checkout, Windows LF normalization, and scoped `supabase/docker/.env` output.
 
 # %% 10.1 _rmtree_remove_readonly
-
-
 def _rmtree_remove_readonly(
     func: Callable[..., object],
     path: str,
@@ -1860,8 +1776,6 @@ def _rmtree_remove_readonly(
 
 
 # %% 10.2 clone_supabase_repo
-
-
 def clone_supabase_repo(update_supabase: bool = False, *, repo_root: Path | None = None) -> None:
     """
     Clone the Supabase repository using sparse checkout if not already present.
@@ -1919,8 +1833,6 @@ def clone_supabase_repo(update_supabase: bool = False, *, repo_root: Path | None
 
 
 # %% 10.3 fix_windows_line_endings
-
-
 def fix_windows_line_endings() -> None:
     """
     Normalize CRLF line endings to LF in mounted Supabase config files on Windows.
@@ -1948,8 +1860,6 @@ def fix_windows_line_endings() -> None:
 
 
 # %% 10.4 check_supabase_env_sync
-
-
 def check_supabase_env_sync(
     env_path: Path | str = ".env",
     supabase_example_path: Path | str = "supabase/docker/.env.example",
@@ -1986,8 +1896,6 @@ def check_supabase_env_sync(
 
 
 # %% 10.5 collect_supabase_compose_keys
-
-
 def collect_supabase_compose_keys(supabase_docker_dir: Path) -> set[str]:
     """
     Collect all environment variable names referenced by Supabase Compose files.
@@ -2010,8 +1918,6 @@ def collect_supabase_compose_keys(supabase_docker_dir: Path) -> set[str]:
 
 
 # %% 10.6 prepare_supabase_env
-
-
 def prepare_supabase_env(
     env_path: Path | str = ".env",
     supabase_docker_dir: Path | str = "supabase/docker",
@@ -2079,8 +1985,6 @@ def prepare_supabase_env(
 # Builds the `localai` Compose command prefix and handles pull, stop, and start passes.
 
 # %% 11.1 _build_compose_base_cmd
-
-
 def _build_compose_base_cmd(
     profile: str | None = None, environment: str | None = None
 ) -> list[str]:
@@ -2101,8 +2005,6 @@ def _build_compose_base_cmd(
 
 
 # %% 11.2 pull_images
-
-
 def pull_images(profile: str | None = None, environment: str | None = None) -> None:
     """
     Pull the latest container images for both local AI and included Supabase services.
@@ -2119,8 +2021,6 @@ def pull_images(profile: str | None = None, environment: str | None = None) -> N
 
 
 # %% 11.3 stop_existing_containers
-
-
 def stop_existing_containers(profile: str | None = None, environment: str | None = None) -> None:
     """
     Stop and remove existing containers (including orphans) for the unified project ``localai``.
@@ -2137,8 +2037,6 @@ def stop_existing_containers(profile: str | None = None, environment: str | None
 
 
 # %% 11.4 start_local_ai
-
-
 def start_local_ai(profile: str | None = None, environment: str | None = None) -> None:
     """
     Start the unified Supabase and local AI stack in a single Compose pass.
@@ -2164,8 +2062,6 @@ def start_local_ai(profile: str | None = None, environment: str | None = None) -
 # Generates SearXNG runtime settings, runs `--check` preflight validation, and refreshes state snapshot.
 
 # %% 12.1 generate_searxng_secret_key
-
-
 def generate_searxng_secret_key(
     check_only: bool = False,
     *,
@@ -2242,8 +2138,6 @@ def generate_searxng_secret_key(
 
 
 # %% 12.2 run_preflight_checks
-
-
 def run_preflight_checks(environment: str = "private") -> None:
     """
     Validate prerequisites without cloning Supabase, modifying configs, or starting containers.
@@ -2375,8 +2269,6 @@ def run_preflight_checks(environment: str = "private") -> None:
 
 
 # %% 12.3 refresh_optional_services_state
-
-
 def refresh_optional_services_state() -> None:
     """
     Refresh ``data/state/services-state.json`` without blocking bootstrap on failure.
@@ -2410,8 +2302,6 @@ def refresh_optional_services_state() -> None:
 # Argument parser, main workflow dispatcher, and script execution guard.
 
 # %% 13.1 build_parser
-
-
 def build_parser() -> argparse.ArgumentParser:
     """
     Build the CLI argument parser for ``start_services.py``.
@@ -2471,8 +2361,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 # %% 13.2 main
-
-
 def main(argv: list[str] | None = None) -> int:
     """
     Initialize ``.env``, run preflight checks, apply Langfuse config, or bootstrap ``localai``.
@@ -2597,6 +2485,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 # %% 13.3 Script Entrypoint
-
 if __name__ == "__main__":
     raise SystemExit(main())
