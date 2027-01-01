@@ -11,7 +11,6 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-
 import start_services
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1168,3 +1167,156 @@ def test_gitignore_consolidates_data_root() -> None:
     assert "bifrost/config.json" not in lines
     assert "dashboard/config.json" not in lines
     assert "searxng/settings.yml" not in lines
+
+
+def test_resolve_project_name_precedence_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify ``COMPOSE_PROJECT_NAME`` precedence and strict Compose name validation.
+
+    Args:
+        tmp_path: Temporary directory for isolated ``.env`` files.
+        monkeypatch: Pytest environment variable fixture.
+
+    """
+
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    env_file = tmp_path / ".env"
+
+    assert start_services.resolve_project_name(env_file, repo_root=tmp_path) == "localai"
+
+    env_file.write_text("COMPOSE_PROJECT_NAME=\n", encoding="utf-8")
+    assert start_services.resolve_project_name(env_file, repo_root=tmp_path) == "localai"
+
+    env_file.write_text("COMPOSE_PROJECT_NAME=myhub\n", encoding="utf-8")
+    assert start_services.resolve_project_name(env_file, repo_root=tmp_path) == "myhub"
+
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "custom-stack_2")
+    assert start_services.resolve_project_name(env_file, repo_root=tmp_path) == "custom-stack_2"
+
+    for invalid_name in ("UpperCase", "-leading-dash", "_leading", "has space", "bad!name"):
+        monkeypatch.setenv("COMPOSE_PROJECT_NAME", invalid_name)
+        with pytest.raises(ValueError, match="COMPOSE_PROJECT_NAME"):
+            start_services.resolve_project_name(env_file, repo_root=tmp_path)
+
+
+def test_project_name_propagates_to_compose_volumes_dashboard_and_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Ensure custom ``COMPOSE_PROJECT_NAME`` flows through Compose CLI, volume hints, dashboard config, and private override.
+
+    Args:
+        tmp_path: Temporary directory for isolated config generation.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    """
+
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    cmd = start_services._build_compose_base_cmd(
+        profile="cpu",
+        environment="private",
+        project_name="myhub",
+    )
+    assert cmd[cmd.index("-p") + 1] == "myhub"
+
+    def fake_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Return fake Docker volume names under the custom project prefix."""
+
+        return subprocess.CompletedProcess(
+            args=["docker", "volume", "ls"],
+            returncode=0,
+            stdout="myhub_n8n_storage\nlocalai_n8n_storage\nmyhub_neo4j_data\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert start_services._find_existing_docker_volumes("myhub") == [
+        "myhub_n8n_storage",
+        "myhub_neo4j_data",
+    ]
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "COMPOSE_PROJECT_NAME=myhub\nSTACK_PROFILE=cpu\n",
+        encoding="utf-8",
+    )
+    priv_out = start_services.generate_dashboard_config(
+        environment="private",
+        env_path=env_file,
+        output_path=tmp_path / "data" / "runtime" / "dashboard" / "config.json",
+        repo_root=tmp_path,
+    )
+    priv_data = json.loads(priv_out.read_text(encoding="utf-8"))
+    assert priv_data["project_name"] == "myhub"
+
+    pub_out = start_services.generate_dashboard_config(
+        environment="public",
+        env_path=env_file,
+        output_path=tmp_path / "data" / "runtime" / "dashboard" / "config.json",
+        repo_root=tmp_path,
+    )
+    pub_data = json.loads(pub_out.read_text(encoding="utf-8"))
+    assert "project_name" not in pub_data
+
+    override_text = (REPO_ROOT / "docker-compose.override.private.yml").read_text(encoding="utf-8")
+    assert "COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-localai}" in override_text
+
+
+def test_no_hardcoded_localai_string_literals_in_python_scripts() -> None:
+    """
+    Guard against hardcoded ``localai`` string literals leaking outside ``DEFAULT_PROJECT_NAME`` and docstrings.
+
+    """
+
+    import ast
+
+    for script_name in ("start_services.py", "manage_services.py"):
+        script_path = REPO_ROOT / script_name
+        tree = ast.parse(script_path.read_text(encoding="utf-8"), filename=script_name)
+
+        allowed_constant_ids: set[int] = set()
+        docstring_ids: set[int] = set()
+
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                docstring_ids.add(id(node.body[0].value))
+            if (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "DEFAULT_PROJECT_NAME"
+                    for target in node.targets
+                )
+                and isinstance(node.value, ast.Constant)
+            ):
+                allowed_constant_ids.add(id(node.value))
+            if (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "DEFAULT_PROJECT_NAME"
+                and isinstance(node.value, ast.Constant)
+            ):
+                allowed_constant_ids.add(id(node.value))
+
+        leaks: list[tuple[int, str]] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            if id(node) in allowed_constant_ids or id(node) in docstring_ids:
+                continue
+            if "localai" in node.value.lower():
+                leaks.append((node.lineno, node.value))
+
+        assert not leaks, (
+            f"Hardcoded 'localai' literal(s) found in {script_name} outside DEFAULT_PROJECT_NAME: "
+            f"{leaks}"
+        )

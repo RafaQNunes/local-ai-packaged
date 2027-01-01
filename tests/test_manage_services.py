@@ -757,3 +757,56 @@ def test_resolve_default_state_file_respects_data_dir(
         monkeypatch.setenv("DATA_DIR", tilde_value)
         with pytest.raises(ValueError, match="tilde"):
             manage_services._resolve_default_state_file(tmp_path)
+
+
+def test_resolve_project_name_and_build_service_groups(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify ``manage_services.resolve_project_name`` precedence, validation, and dynamic group naming.
+
+    Args:
+        tmp_path: Temporary directory for isolated ``.env`` files.
+        monkeypatch: Pytest environment variable fixture.
+
+    """
+
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    assert manage_services.resolve_project_name(tmp_path) == "localai"
+
+    (tmp_path / ".env").write_text("COMPOSE_PROJECT_NAME=myhub # custom\n", encoding="utf-8")
+    assert manage_services.resolve_project_name(tmp_path) == "myhub"
+
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "alt-stack")
+    assert manage_services.resolve_project_name(tmp_path) == "alt-stack"
+
+    groups = manage_services.build_service_groups("myhub")
+    assert groups["neo4j"].containers == ("myhub-neo4j-1",)
+
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "Invalid!")
+    with pytest.raises(ValueError, match="COMPOSE_PROJECT_NAME"):
+        manage_services.resolve_project_name(tmp_path)
+
+
+def test_validate_project_label_uses_configured_project_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify ``_validate_project_label`` enforces the active ``PROJECT_NAME``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    """
+
+    monkeypatch.setattr(manage_services, "PROJECT_NAME", "myhub")
+    manage_services._validate_project_label(
+        "myhub-neo4j-1",
+        _make_inspect(running=True, project="myhub"),
+    )
+    with pytest.raises(manage_services.ControlError, match="myhub"):
+        manage_services._validate_project_label(
+            "myhub-neo4j-1",
+            _make_inspect(running=True, project="localai"),
+        )

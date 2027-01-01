@@ -45,6 +45,7 @@ from pathlib import Path
 
 # %% 1.1 Core Stack & Profile Constants
 REPO_ROOT: Path = Path(__file__).resolve().parent
+DEFAULT_PROJECT_NAME: str = "localai"
 VALID_PROFILES: tuple[str, ...] = ("cpu", "gpu-nvidia", "gpu-amd", "none")
 CONFIRM_YES_VALUES: frozenset[str] = frozenset({"y", "yes", "s", "sim"})
 
@@ -135,18 +136,19 @@ DASHBOARD_CONFIG_MAP: tuple[tuple[str, str], ...] = (
     ("bifrost", "BIFROST_HOSTNAME"),
 )
 COMMENTED_CADDY_DASHBOARD_KEYS: frozenset[str] = frozenset({"ollama", "searxng", "bifrost"})
-EXISTING_DATA_VOLUME_HINTS: tuple[str, ...] = (
-    "localai_langfuse_postgres_data",
-    "localai_n8n_storage",
-    "localai_bifrost_data",
-    "localai_langflow",
-    "localai_open-webui",
-    "localai_neo4j_data",
+EXISTING_DATA_VOLUME_SUFFIXES: tuple[str, ...] = (
+    "langfuse_postgres_data",
+    "n8n_storage",
+    "bifrost_data",
+    "langflow",
+    "open-webui",
+    "neo4j_data",
 )
 
 # %% 1.5 Compiled Regex & Placeholder Constants
 COMPOSE_VAR_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+)")
 COMPOSE_BARE_ENV_PATTERN = re.compile(r"^\s*-\s+([A-Z][A-Z0-9_]+)\s*$", re.MULTILINE)
+PROJECT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 HEX_64_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
 LANGFUSE_PUBLIC_KEY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{3,127}")
 LANGFUSE_SECRET_KEY_PATTERN = re.compile(r"sk-lf-[A-Za-z0-9._-]{4,128}")
@@ -165,6 +167,7 @@ LANGFUSE_KEY_PLACEHOLDERS: tuple[str, ...] = (
 # ## 2. Output & Command Helpers
 #
 # Stdout/stderr emitters, subprocess runner, and Docker Compose binary detection.
+
 
 # %% 2.1 _emit
 def _emit(message: str) -> None:
@@ -240,6 +243,7 @@ def get_compose_cmd() -> list[str]:
 # ## 3. Env File Helpers
 #
 # Secure permission handling, inline-comment stripping, `.env` parsing, and atomic updates.
+
 
 # %% 3.1 _chmod_owner_only
 def _chmod_owner_only(path: Path) -> None:
@@ -365,6 +369,7 @@ def set_env_value(
 # ## 4. Hardware Profile Selection
 #
 # Resolves and synchronizes `STACK_PROFILE` in `.env` as the single source of truth.
+
 
 # %% 4.1 _prompt_for_profile
 def _prompt_for_profile(
@@ -548,6 +553,7 @@ def resolve_and_sync_stack_profile(
 #
 # Validates raw Langfuse v4 public/secret key pairs without printing secret values.
 
+
 # %% 5.1 validate_langfuse_key_pair
 def validate_langfuse_key_pair(
     public_key: str,
@@ -620,6 +626,7 @@ def validate_langfuse_key_pair(
 # ## 6. Safe Path & Data Directory Helpers
 #
 # Symlink/junction guards, root containment checks, `DATA_DIR` resolution, and directory creation.
+
 
 # %% 6.1 _reject_symlinks_in_path
 def _reject_symlinks_in_path(
@@ -763,7 +770,48 @@ def _display_path(target: Path, repo_root: Path | None = None) -> str:
         return str(target)
 
 
-# %% 6.5 resolve_data_dir
+# %% 6.5 resolve_project_name
+def resolve_project_name(
+    env_path: Path | str = ".env",
+    *,
+    repo_root: Path | None = None,
+) -> str:
+    """
+    Resolve and validate the Docker Compose project name from ``COMPOSE_PROJECT_NAME``.
+
+    Precedence matches Docker Compose: shell environment variable > root ``.env``
+    > ``DEFAULT_PROJECT_NAME`` (``localai``).
+
+    Args:
+        env_path: Path to root ``.env``.
+        repo_root: Repository root directory (defaults to ``REPO_ROOT``).
+
+    Returns:
+        Validated Compose project name.
+
+    Raises:
+        ValueError: If ``COMPOSE_PROJECT_NAME`` does not match ``^[a-z0-9][a-z0-9_-]*$``.
+
+    """
+
+    root = (REPO_ROOT if repo_root is None else Path(repo_root)).resolve()
+    env_candidate = Path(env_path)
+    resolved_env = env_candidate if env_candidate.is_absolute() else root / env_candidate
+    raw_value = os.environ.get("COMPOSE_PROJECT_NAME", "").strip()
+    if not raw_value and resolved_env.exists():
+        raw_value = parse_env_file(resolved_env).get("COMPOSE_PROJECT_NAME", "").strip()
+    if not raw_value:
+        return DEFAULT_PROJECT_NAME
+    if not PROJECT_NAME_PATTERN.fullmatch(raw_value):
+        raise ValueError(
+            f"Invalid COMPOSE_PROJECT_NAME '{raw_value}': must match "
+            "'^[a-z0-9][a-z0-9_-]*$' (lowercase letters, digits, hyphens, or underscores; "
+            "must start with a letter or digit)."
+        )
+    return raw_value
+
+
+# %% 6.6 resolve_data_dir
 def resolve_data_dir(
     env_path: Path | str = ".env",
     *,
@@ -877,6 +925,7 @@ def ensure_data_directories(
 #
 # Generates gitignored runtime configs for Bifrost, `STACK_CONTROL_TOKEN`, and the dashboard.
 
+
 # %% 7.1 ensure_bifrost_config
 def ensure_bifrost_config(
     config_path: Path | str = "data/runtime/bifrost/config.json",
@@ -966,12 +1015,14 @@ def generate_dashboard_config(
     output_path: Path | str = "data/runtime/dashboard/config.json",
     repo_root: Path | None = None,
     data_dir: Path | None = None,
+    project_name: str | None = None,
 ) -> Path:
     """
     Write runtime dashboard ``config.json`` using proper JSON serialization.
 
-    In ``public`` mode, omits ``stack_profile``, commented-out Caddy services,
-    and unset/port-only fallback values so internal topology is not leaked.
+    In ``public`` mode, omits ``project_name``, ``stack_profile``, commented-out
+    Caddy services, and unset/port-only fallback values so internal topology is
+    not leaked.
 
     Args:
         environment: Target deployment environment (``private`` or ``public``).
@@ -979,6 +1030,7 @@ def generate_dashboard_config(
         output_path: Destination JSON file served at ``/config.json``.
         repo_root: Allowed repository root directory.
         data_dir: Optional resolved ``DATA_DIR`` root allowed for runtime output.
+        project_name: Optional pre-resolved Compose project name override.
 
     Returns:
         Resolved path to the generated ``config.json`` file.
@@ -1001,6 +1053,11 @@ def generate_dashboard_config(
 
     if environment != "public":
         payload["stack_profile"] = env.get("STACK_PROFILE", "").strip()
+        payload["project_name"] = (
+            resolve_project_name(env_file, repo_root=repo_root)
+            if project_name is None
+            else project_name
+        )
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
@@ -1019,6 +1076,7 @@ def generate_dashboard_config(
 # ## 8. Bifrost OTel & Langfuse Integration
 #
 # Reads/toggles Bifrost's `otel` plugin config, checks container state, and recreates `bifrost`.
+
 
 # %% 8.1 get_bifrost_otel_enabled
 def get_bifrost_otel_enabled(
@@ -1367,8 +1425,9 @@ def apply_bifrost_langfuse_config(
     if not recreate_container:
         return 0
 
+    project_name = resolve_project_name(env_file, repo_root=repo_root)
     recreate_cmd = [
-        *_build_compose_base_cmd(environment=environment),
+        *_build_compose_base_cmd(environment=environment, project_name=project_name),
         "up",
         "-d",
         "--no-deps",
@@ -1403,6 +1462,7 @@ def apply_bifrost_langfuse_config(
 # ## 9. Secret Generation & `.env` Initialization
 #
 # Signs Supabase HS256 JWTs, generates fresh stack secrets, initializes `.env`, and validates invariants.
+
 
 # %% 9.1 _base64url_encode
 def _base64url_encode(raw: bytes) -> str:
@@ -1498,12 +1558,19 @@ def generate_env_secrets() -> dict[str, str]:
 
 
 # %% 9.4 _find_existing_docker_volumes
-def _find_existing_docker_volumes() -> list[str]:
+def _find_existing_docker_volumes(project_name: str | None = None) -> list[str]:
     """
-    Return existing ``localai_*`` data volumes if Docker is reachable.
+    Return existing ``<project>_*`` data volumes if Docker is reachable.
+
+    Args:
+        project_name: Optional Compose project name override.
+
+    Returns:
+        List of matching Docker named volume names currently present.
 
     """
 
+    resolved_project = resolve_project_name() if project_name is None else project_name
     try:
         result = subprocess.run(
             ["docker", "volume", "ls", "--format", "{{.Name}}"],
@@ -1518,7 +1585,8 @@ def _find_existing_docker_volumes() -> list[str]:
     if result.returncode != 0:
         return []
     existing = {line.strip() for line in result.stdout.splitlines() if line.strip()}
-    return [name for name in EXISTING_DATA_VOLUME_HINTS if name in existing]
+    expected = [f"{resolved_project}_{suffix}" for suffix in EXISTING_DATA_VOLUME_SUFFIXES]
+    return [name for name in expected if name in existing]
 
 
 # %% 9.5 find_initialized_data_dirs
@@ -1760,6 +1828,7 @@ def validate_env_file(environment: str = "private", env_path: Path | str = ".env
 #
 # Manages sparse Supabase checkout, Windows LF normalization, and scoped `supabase/docker/.env` output.
 
+
 # %% 10.1 _rmtree_remove_readonly
 def _rmtree_remove_readonly(
     func: Callable[..., object],
@@ -1982,18 +2051,30 @@ def prepare_supabase_env(
 # %% [markdown]
 # ## 11. Docker Compose Lifecycle
 #
-# Builds the `localai` Compose command prefix and handles pull, stop, and start passes.
+# Builds the Compose command prefix and handles pull, stop, and start passes.
+
 
 # %% 11.1 _build_compose_base_cmd
 def _build_compose_base_cmd(
-    profile: str | None = None, environment: str | None = None
+    profile: str | None = None,
+    environment: str | None = None,
+    project_name: str | None = None,
 ) -> list[str]:
     """
-    Build the common ``docker compose`` command prefix for the ``localai`` project.
+    Build the common ``docker compose`` command prefix for the configured project.
+
+    Args:
+        profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
+        environment: Deployment environment (``private`` or ``public``).
+        project_name: Optional Compose project name override.
+
+    Returns:
+        Command list prefix starting with the Compose CLI and ``-p <project>``.
 
     """
 
-    cmd = [*get_compose_cmd(), "-p", "localai"]
+    resolved_project = DEFAULT_PROJECT_NAME if project_name is None else project_name
+    cmd = [*get_compose_cmd(), "-p", resolved_project]
     if profile and profile != "none":
         cmd.extend(["--profile", profile])
     cmd.extend(["-f", "docker-compose.yml"])
@@ -2005,39 +2086,61 @@ def _build_compose_base_cmd(
 
 
 # %% 11.2 pull_images
-def pull_images(profile: str | None = None, environment: str | None = None) -> None:
+def pull_images(
+    profile: str | None = None,
+    environment: str | None = None,
+    project_name: str | None = None,
+) -> None:
     """
     Pull the latest container images for both local AI and included Supabase services.
 
     Args:
         profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
         environment: Deployment environment (``private`` or ``public``).
+        project_name: Optional Compose project name override.
 
     """
 
-    _emit("Pulling latest container images for project 'localai'...")
-    cmd = [*_build_compose_base_cmd(profile, environment), "pull"]
+    resolved_project = DEFAULT_PROJECT_NAME if project_name is None else project_name
+    _emit(f"Pulling latest container images for project '{resolved_project}'...")
+    cmd = [*_build_compose_base_cmd(profile, environment, resolved_project), "pull"]
     run_command(cmd, cwd=REPO_ROOT)
 
 
 # %% 11.3 stop_existing_containers
-def stop_existing_containers(profile: str | None = None, environment: str | None = None) -> None:
+def stop_existing_containers(
+    profile: str | None = None,
+    environment: str | None = None,
+    project_name: str | None = None,
+) -> None:
     """
-    Stop and remove existing containers (including orphans) for the unified project ``localai``.
+    Stop and remove existing containers (including orphans) for the unified project.
 
     Args:
         profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
         environment: Deployment environment (``private`` or ``public``).
+        project_name: Optional Compose project name override.
 
     """
 
-    _emit("Stopping and removing existing containers for the unified project 'localai'...")
-    cmd = [*_build_compose_base_cmd(profile, environment), "down", "--remove-orphans"]
+    resolved_project = DEFAULT_PROJECT_NAME if project_name is None else project_name
+    _emit(
+        f"Stopping and removing existing containers for the unified project '{resolved_project}'..."
+    )
+    cmd = [
+        *_build_compose_base_cmd(profile, environment, resolved_project),
+        "down",
+        "--remove-orphans",
+    ]
     run_command(cmd, cwd=REPO_ROOT)
 
 
 # %% 11.4 start_local_ai
-def start_local_ai(profile: str | None = None, environment: str | None = None) -> None:
+def start_local_ai(
+    profile: str | None = None,
+    environment: str | None = None,
+    project_name: str | None = None,
+) -> None:
     """
     Start the unified Supabase and local AI stack in a single Compose pass.
 
@@ -2048,11 +2151,18 @@ def start_local_ai(profile: str | None = None, environment: str | None = None) -
     Args:
         profile: Hardware profile (``cpu``, ``gpu-nvidia``, ``gpu-amd``, or ``none``).
         environment: Deployment environment (``private`` or ``public``).
+        project_name: Optional Compose project name override.
 
     """
 
-    _emit("Starting unified localai stack (Supabase + local AI services)...")
-    cmd = [*_build_compose_base_cmd(profile, environment), "up", "-d", "--remove-orphans"]
+    resolved_project = DEFAULT_PROJECT_NAME if project_name is None else project_name
+    _emit(f"Starting unified '{resolved_project}' stack (Supabase + local AI services)...")
+    cmd = [
+        *_build_compose_base_cmd(profile, environment, resolved_project),
+        "up",
+        "-d",
+        "--remove-orphans",
+    ]
     run_command(cmd, cwd=REPO_ROOT)
 
 
@@ -2060,6 +2170,7 @@ def start_local_ai(profile: str | None = None, environment: str | None = None) -
 # ## 12. SearXNG Settings & Preflight Checks
 #
 # Generates SearXNG runtime settings, runs `--check` preflight validation, and refreshes state snapshot.
+
 
 # %% 12.1 generate_searxng_secret_key
 def generate_searxng_secret_key(
@@ -2152,6 +2263,8 @@ def run_preflight_checks(environment: str = "private") -> None:
 
     env_file = REPO_ROOT / ".env"
     validate_env_file(environment=environment, env_path=env_file)
+    project_name = resolve_project_name(env_file, repo_root=REPO_ROOT)
+    _emit(f"Compose project name: {project_name}")
     ensure_stack_control_token(env_file, repo_root=REPO_ROOT, read_only=True)
     data_dir = resolve_data_dir(env_file, repo_root=REPO_ROOT)
     ensure_data_directories(data_dir, check_only=True, repo_root=REPO_ROOT)
@@ -2301,6 +2414,7 @@ def refresh_optional_services_state() -> None:
 #
 # Argument parser, main workflow dispatcher, and script execution guard.
 
+
 # %% 13.1 build_parser
 def build_parser() -> argparse.ArgumentParser:
     """
@@ -2424,6 +2538,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     validate_env_file(environment=args.environment, env_path=env_file)
+    project_name = resolve_project_name(env_file, repo_root=REPO_ROOT)
+    _emit(f"Using Compose project name: {project_name}")
     ensure_stack_control_token(env_file, repo_root=REPO_ROOT, read_only=False)
     data_dir = resolve_data_dir(env_file, repo_root=REPO_ROOT)
     ensure_data_directories(data_dir, check_only=False, repo_root=REPO_ROOT)
@@ -2458,15 +2574,16 @@ def main(argv: list[str] | None = None) -> int:
         output_path=dashboard_runtime_config_path(data_dir),
         repo_root=REPO_ROOT,
         data_dir=data_dir,
+        project_name=project_name,
     )
 
     generate_searxng_secret_key(data_dir=data_dir, repo_root=REPO_ROOT)
 
     if args.upgrade:
-        pull_images(profile, args.environment)
+        pull_images(profile, args.environment, project_name)
 
-    stop_existing_containers(profile, args.environment)
-    start_local_ai(profile, args.environment)
+    stop_existing_containers(profile, args.environment, project_name)
+    start_local_ai(profile, args.environment, project_name)
     refresh_optional_services_state()
 
     env = parse_env_file(env_file)

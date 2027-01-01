@@ -69,11 +69,86 @@ from urllib.parse import parse_qs, quote, urlparse
 # Project identifiers, default state-file resolution, timeouts, headers, and unit tables.
 
 # %% 1.1 Project & Schema Constants
-PROJECT_NAME = "localai"
+DEFAULT_PROJECT_NAME = "localai"
+PROJECT_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 SCHEMA_VERSION = 1
 
 
-# %% 1.2 _resolve_default_state_file
+# %% 1.2 _read_env_value
+def _read_env_value(key_name: str, repo_root: Path | None = None) -> str:
+    """
+    Read a setting using Docker Compose precedence (env var > root ``.env``).
+
+    Args:
+        key_name: Environment variable name to look up.
+        repo_root: Optional repository root directory override.
+
+    Returns:
+        Stripped setting value, or an empty string if unset.
+
+    """
+
+    raw_value = os.environ.get(key_name, "").strip()
+    if raw_value:
+        return raw_value
+
+    root = (Path(__file__).resolve().parent if repo_root is None else repo_root).resolve()
+    env_file = root / ".env"
+    if not env_file.is_file():
+        return ""
+
+    with contextlib.suppress(OSError):
+        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, value = stripped.split("=", 1)
+            if key.strip() != key_name:
+                continue
+            cleaned = value.strip()
+            if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"'}:
+                cleaned = cleaned[1:-1]
+            elif " #" in cleaned:
+                cleaned = cleaned.split(" #", 1)[0].rstrip()
+            return cleaned.strip()
+    return ""
+
+
+# %% 1.3 resolve_project_name
+def resolve_project_name(repo_root: Path | None = None) -> str:
+    """
+    Resolve and validate the Docker Compose project name from ``COMPOSE_PROJECT_NAME``.
+
+    Precedence matches Docker Compose: shell environment variable > root ``.env``
+    > ``DEFAULT_PROJECT_NAME`` (``localai``).
+
+    Args:
+        repo_root: Optional repository root directory override.
+
+    Returns:
+        Validated Compose project name.
+
+    Raises:
+        ValueError: If ``COMPOSE_PROJECT_NAME`` does not match ``^[a-z0-9][a-z0-9_-]*$``.
+
+    """
+
+    raw_value = _read_env_value("COMPOSE_PROJECT_NAME", repo_root=repo_root)
+    if not raw_value:
+        return DEFAULT_PROJECT_NAME
+    if not PROJECT_NAME_PATTERN.fullmatch(raw_value):
+        raise ValueError(
+            f"Invalid COMPOSE_PROJECT_NAME '{raw_value}': must match "
+            "'^[a-z0-9][a-z0-9_-]*$' (lowercase letters, digits, hyphens, or underscores; "
+            "must start with a letter or digit)."
+        )
+    return raw_value
+
+
+PROJECT_NAME = resolve_project_name()
+
+
+# %% 1.4 _resolve_default_state_file
 def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
     """
     Resolve the default host-CLI state snapshot path from ``DATA_DIR`` (env > ``.env`` > ``./data``).
@@ -93,27 +168,7 @@ def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
     """
 
     root = (Path(__file__).resolve().parent if repo_root is None else repo_root).resolve()
-    raw_data_dir = os.environ.get("DATA_DIR", "").strip()
-    if not raw_data_dir:
-        env_file = root / ".env"
-        if env_file.is_file():
-            with contextlib.suppress(OSError):
-                for line in env_file.read_text(encoding="utf-8-sig").splitlines():
-                    stripped = line.strip()
-                    if not stripped or stripped.startswith("#") or "=" not in stripped:
-                        continue
-                    key, value = stripped.split("=", 1)
-                    if key.strip() != "DATA_DIR":
-                        continue
-                    cleaned = value.strip()
-                    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {"'", '"'}:
-                        cleaned = cleaned[1:-1]
-                    elif " #" in cleaned:
-                        cleaned = cleaned.split(" #", 1)[0].rstrip()
-                    raw_data_dir = cleaned.strip()
-                    break
-    if not raw_data_dir:
-        raw_data_dir = "data"
+    raw_data_dir = _read_env_value("DATA_DIR", repo_root=root) or "data"
     if raw_data_dir == "~" or raw_data_dir.startswith(("~/", "~\\")):
         raise ValueError(
             "DATA_DIR cannot use '~' because Docker Compose does not expand tilde paths; "
@@ -169,6 +224,7 @@ HUMAN_BYTES_PATTERN = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)\s*$")
 #
 # Group definitions, allowed/excluded container sets, custom error type, and backend protocol.
 
+
 # %% 2.1 ServiceGroup
 @dataclass(frozen=True)
 class ServiceGroup:
@@ -203,71 +259,86 @@ class ServiceGroup:
         return tuple(reversed(self.start_stages))
 
 
-# %% 2.2 SERVICE_GROUPS Catalog
-SERVICE_GROUPS: dict[str, ServiceGroup] = {
-    "neo4j": ServiceGroup(
-        name="neo4j",
-        label="Neo4j",
-        description="Knowledge graph database (GraphRAG / LightRAG).",
-        start_stages=(("localai-neo4j-1",),),
-        dashboard_services=("neo4j",),
-    ),
-    "langflow": ServiceGroup(
-        name="langflow",
-        label="Langflow",
-        description="Visual low-code RAG and agent flow builder.",
-        start_stages=(("langflow",),),
-        dashboard_services=("langflow",),
-    ),
-    "qdrant": ServiceGroup(
-        name="qdrant",
-        label="Qdrant",
-        description="High-performance vector database.",
-        start_stages=(("qdrant",),),
-        dashboard_services=("qdrant",),
-    ),
-    "langfuse": ServiceGroup(
-        name="langfuse",
-        label="Langfuse (+MinIO)",
-        description="Observability stack (Postgres, ClickHouse, MinIO, Web, Worker); excludes shared Redis.",
-        start_stages=(
-            ("langfuse-postgres", "langfuse-clickhouse", "langfuse-minio"),
-            ("langfuse-web", "langfuse-worker"),
+# %% 2.2 build_service_groups & SERVICE_GROUPS Catalog
+def build_service_groups(project_name: str = PROJECT_NAME) -> dict[str, ServiceGroup]:
+    """
+    Build the optional service group catalog for the given Compose project name.
+
+    Args:
+        project_name: Compose project name used for unnamed containers (e.g., ``neo4j``).
+
+    Returns:
+        Mapping of group names to ``ServiceGroup`` definitions.
+
+    """
+
+    return {
+        "neo4j": ServiceGroup(
+            name="neo4j",
+            label="Neo4j",
+            description="Knowledge graph database (GraphRAG / LightRAG).",
+            start_stages=((f"{project_name}-neo4j-1",),),
+            dashboard_services=("neo4j",),
         ),
-        dashboard_services=("langfuse", "minio"),
-        wait_for_health=True,
-    ),
-    "open-webui": ServiceGroup(
-        name="open-webui",
-        label="Open WebUI",
-        description="Chat UI for local Ollama models and Bifrost gateway.",
-        start_stages=(("open-webui",),),
-        dashboard_services=("open-webui",),
-    ),
-    "n8n": ServiceGroup(
-        name="n8n",
-        label="n8n",
-        description="Workflow automation and AI agent orchestration (pauses webhooks and crons when stopped).",
-        start_stages=(("n8n",),),
-        dashboard_services=("n8n",),
-    ),
-    "supabase-extras": ServiceGroup(
-        name="supabase-extras",
-        label="Supabase Extras",
-        description="Studio, Storage, Realtime, Edge Functions, Meta, and Imgproxy; keeps DB/Pooler/REST/Auth running.",
-        start_stages=(
-            (
-                "supabase-imgproxy",
-                "supabase-meta",
-                "realtime-dev.supabase-realtime",
-                "supabase-edge-functions",
+        "langflow": ServiceGroup(
+            name="langflow",
+            label="Langflow",
+            description="Visual low-code RAG and agent flow builder.",
+            start_stages=(("langflow",),),
+            dashboard_services=("langflow",),
+        ),
+        "qdrant": ServiceGroup(
+            name="qdrant",
+            label="Qdrant",
+            description="High-performance vector database.",
+            start_stages=(("qdrant",),),
+            dashboard_services=("qdrant",),
+        ),
+        "langfuse": ServiceGroup(
+            name="langfuse",
+            label="Langfuse (+MinIO)",
+            description="Observability stack (Postgres, ClickHouse, MinIO, Web, Worker); excludes shared Redis.",
+            start_stages=(
+                ("langfuse-postgres", "langfuse-clickhouse", "langfuse-minio"),
+                ("langfuse-web", "langfuse-worker"),
             ),
-            ("supabase-storage", "supabase-studio"),
+            dashboard_services=("langfuse", "minio"),
+            wait_for_health=True,
         ),
-        dashboard_services=("supabase",),
-        wait_for_health=True,
-    ),
-}
+        "open-webui": ServiceGroup(
+            name="open-webui",
+            label="Open WebUI",
+            description="Chat UI for local Ollama models and Bifrost gateway.",
+            start_stages=(("open-webui",),),
+            dashboard_services=("open-webui",),
+        ),
+        "n8n": ServiceGroup(
+            name="n8n",
+            label="n8n",
+            description="Workflow automation and AI agent orchestration (pauses webhooks and crons when stopped).",
+            start_stages=(("n8n",),),
+            dashboard_services=("n8n",),
+        ),
+        "supabase-extras": ServiceGroup(
+            name="supabase-extras",
+            label="Supabase Extras",
+            description="Studio, Storage, Realtime, Edge Functions, Meta, and Imgproxy; keeps DB/Pooler/REST/Auth running.",
+            start_stages=(
+                (
+                    "supabase-imgproxy",
+                    "supabase-meta",
+                    "realtime-dev.supabase-realtime",
+                    "supabase-edge-functions",
+                ),
+                ("supabase-storage", "supabase-studio"),
+            ),
+            dashboard_services=("supabase",),
+            wait_for_health=True,
+        ),
+    }
+
+
+SERVICE_GROUPS: dict[str, ServiceGroup] = build_service_groups(PROJECT_NAME)
 
 # %% 2.3 Container Allow/Exclude Lists
 ALLOWED_CONTAINERS: frozenset[str] = frozenset(
@@ -347,6 +418,7 @@ class ContainerBackend(Protocol):
 # ## 3. Container Inspection & Metrics Helpers
 #
 # Container whitelist/project validation, state normalization, CPU/RAM math, and Ollama VRAM query.
+
 
 # %% 3.1 _validate_container_allowed
 def _validate_container_allowed(container_name: str) -> None:
@@ -618,6 +690,7 @@ def fetch_ollama_ps(
 #
 # Host-mode backend invoking the local `docker` binary for inspect, start, stop, and stats.
 
+
 # %% 4.1 DockerCliBackend
 class DockerCliBackend:
     """
@@ -827,6 +900,7 @@ class DockerCliBackend:
 #
 # Container-mode backend talking to `tecnativa/docker-socket-proxy` over HTTP.
 
+
 # %% 5.1 DockerProxyBackend
 class DockerProxyBackend:
     """
@@ -1031,6 +1105,7 @@ class DockerProxyBackend:
 # ## 6. Target Resolution & State Persistence
 #
 # Group expansion, corruption backup, cross-process locking, and atomic `services-state.json` writes.
+
 
 # %% 6.1 resolve_target_groups
 def resolve_target_groups(targets: list[str]) -> list[str]:
@@ -1240,6 +1315,7 @@ def _utc_now_iso() -> str:
 # ## 7. Service Controller
 #
 # Orchestrates cached read-only metrics, staged start/stop operations, and desired-state sync.
+
 
 # %% 7.1 ServiceController
 class ServiceController:
@@ -1727,6 +1803,7 @@ class ServiceController:
 #
 # `Host`/CSRF/token validation and stdlib HTTP handler for `/api/control/*` endpoints.
 
+
 # %% 8.1 build_allowed_hosts
 def build_allowed_hosts(dashboard_hostname: str, dashboard_port: int) -> set[str]:
     """
@@ -1945,6 +2022,7 @@ def make_api_handler(
 #
 # Human-readable terminal tables for group status and live container metrics.
 
+
 # %% 9.1 format_status_table
 def format_status_table(snapshot: dict[str, Any]) -> str:
     """
@@ -2025,6 +2103,7 @@ def format_metrics_table(payload: dict[str, Any]) -> str:
 #
 # Subcommand parser, startup reconciliation loop, output dispatcher, and script guard.
 
+
 # %% 10.1 build_parser
 def build_parser() -> argparse.ArgumentParser:
     """
@@ -2034,7 +2113,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     valid_group_help = ", ".join([*SERVICE_GROUPS.keys(), "all"])
     parser = argparse.ArgumentParser(
-        description="Manage optional MyHub (localai) Docker service groups independently."
+        description=f"Manage optional MyHub ({PROJECT_NAME}) Docker service groups independently."
     )
     parser.add_argument(
         "--state-file",

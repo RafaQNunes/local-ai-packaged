@@ -100,7 +100,13 @@ Hardware profile GPU `--profile` options:
 
 For the complete host-folder and Docker named-volume inventory (including Supabase database schemas), see [folders-and-volumes.md](./folders-and-volumes.md).
 
-### 0.5 What Exists, What Gets Created & Where You Configure Things
+### Optional project name (`COMPOSE_PROJECT_NAME`)
+
+- Leave empty in `.env` to use the default `localai`.
+- Set a custom lowercase name matching `^[a-z0-9][a-z0-9_-]*$` **before first boot** to rename the Compose project (`-p`), `<project>_*` named volumes, default network, Compose labels, and unnamed containers (such as `<project>-neo4j-1`).
+- Do **not** change `COMPOSE_PROJECT_NAME` after volumes are initialized unless you migrate existing volumes.
+
+### 0.6 What Exists, What Gets Created & Where You Configure Things
 
 On a fresh clone, several paths referenced by Compose and scripts do **not** exist yet because they are listed in [`.gitignore`](../.gitignore).
 
@@ -760,7 +766,7 @@ python start_services.py --apply-langfuse
 # Pull updated container images & restart (uses STACK_PROFILE from .env)
 python start_services.py --upgrade --update-supabase
 
-# Stop the whole stack (private mode; removes orphans while preserving volumes)
+# Stop the whole stack (private mode; replace 'localai' if COMPOSE_PROJECT_NAME is set in .env)
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down --remove-orphans
 ```
 

@@ -5,6 +5,7 @@
   const INTERVAL_STORAGE_KEY = "myhub.refreshInterval";
   const DEFAULT_REFRESH_SECONDS = 30;
   const VALID_INTERVALS = new Set([0, 15, 30, 60]);
+  const DEFAULT_PROJECT_NAME = "localai";
 
   const ICONS = {
     chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>',
@@ -163,7 +164,7 @@
           name: "Neo4j Browser",
           configKey: "neo4j",
           controlGroup: "neo4j",
-          containers: ["localai-neo4j-1"],
+          containers: ["{project}-neo4j-1"],
           localUrl: "http://localhost:7474",
           internalDns: "http://neo4j:7474",
           description: "Knowledge graph browser for GraphRAG and LightRAG.",
@@ -287,7 +288,47 @@
   let tickTimer = null;
   let metricsInFlight = false;
 
+  function getProjectName() {
+    if (
+      state.config &&
+      typeof state.config.project_name === "string" &&
+      state.config.project_name.trim()
+    ) {
+      return state.config.project_name.trim();
+    }
+    if (
+      state.metrics &&
+      typeof state.metrics.project === "string" &&
+      state.metrics.project.trim()
+    ) {
+      return state.metrics.project.trim();
+    }
+    return DEFAULT_PROJECT_NAME;
+  }
+
+  function resolveServiceContainers(service) {
+    if (!Array.isArray(service.containers)) {
+      return [];
+    }
+    const projectName = getProjectName();
+    return service.containers.map((name) => name.replace("{project}", projectName));
+  }
+
+  function applyProjectName() {
+    const projectName = getProjectName();
+    document.title = "MyHub · " + projectName + " Dashboard";
+    const brandEl = document.getElementById("brand-project-name");
+    if (brandEl) {
+      brandEl.textContent = projectName;
+    }
+    const footerEl = document.getElementById("footer-project-name");
+    if (footerEl) {
+      footerEl.textContent = projectName;
+    }
+  }
+
   function buildQuickCommands() {
+    const projectName = getProjectName();
     const activeProfile =
       (state.config && typeof state.config.stack_profile === "string" && state.config.stack_profile.trim()) ||
       (state.metrics && typeof state.metrics.detected_profile === "string" && state.metrics.detected_profile !== "none"
@@ -306,7 +347,9 @@
       {
         label: "Stop stack (private)",
         value:
-          "docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile " +
+          "docker compose -p " +
+          projectName +
+          " -f docker-compose.yml -f docker-compose.override.private.yml --profile " +
           activeProfile +
           " down --remove-orphans",
       },
@@ -588,6 +631,7 @@
       state.config && typeof state.config.stack_profile === "string"
         ? state.config.stack_profile.trim()
         : "";
+    applyProjectName();
     if (configuredProfile) {
       profileBadge.hidden = false;
       profileBadge.textContent = "Profile: " + configuredProfile;
@@ -713,17 +757,18 @@
   }
 
   function getServiceMetrics(service) {
-    if (!state.metrics || !state.metrics.containers || !Array.isArray(service.containers)) {
+    const serviceContainers = resolveServiceContainers(service);
+    if (!state.metrics || !state.metrics.containers || serviceContainers.length === 0) {
       return null;
     }
     const containerMap = state.metrics.containers;
     let liveCount = 0;
-    let totalCount = service.containers.length;
+    let totalCount = serviceContainers.length;
     let memBytes = 0;
     let cpuPct = 0;
     let singleLimit = null;
 
-    for (const cname of service.containers) {
+    for (const cname of serviceContainers) {
       const info = containerMap[cname];
       if (info && info.running) {
         liveCount += 1;

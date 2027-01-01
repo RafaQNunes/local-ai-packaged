@@ -4,7 +4,7 @@ The stack follows a **3-bucket architecture** with two storage backends:
 
 - **`config/` (tracked)**: static configs and templates (`caddy/`, `bifrost/`, `searxng/`, `langfuse/clickhouse/`).
 - **`${DATA_DIR:-./data}/` (gitignored bind mounts)**: single unified host-data root for cross-container user files (`shared/`), host-accessible service backups (`services/`), control-plane state (`state/`), and generated runtime configs (`runtime/`).
-- **Docker named volumes (`localai_*`)**: stored inside Docker Engine's WSL2 `ext4` virtual disk (on Windows, under `docker-data/DockerDesktopWSL/disk`). Always prefer named volumes for databases, caches, and heavy ML weights.
+- **Docker named volumes (`localai_*`, or `<COMPOSE_PROJECT_NAME>_*`)**: stored inside Docker Engine's WSL2 `ext4` virtual disk (on Windows, under `docker-data/DockerDesktopWSL/disk`). Always prefer named volumes for databases, caches, and heavy ML weights.
 
 ---
 
@@ -86,14 +86,16 @@ h:\MyHub\
 
 ---
 
-## 3. Docker Named Volumes (WSL2 `ext4`, prefixed `localai_`)
+## 3. Docker Named Volumes (WSL2 `ext4`, prefixed `localai_` or `<COMPOSE_PROJECT_NAME>_`)
+
+> Set optional `COMPOSE_PROJECT_NAME` in `.env` **before first boot** to change this prefix (default: `localai`, must match `^[a-z0-9][a-z0-9_-]*$`). Changing it later causes Docker Compose to create fresh empty volumes instead of reusing existing ones.
 
 | Volume | Container → internal path | Approx. Size | Shared? | Purpose |
 | :--- | :--- | ---: | :--- | :--- |
 | `ollama_storage` | `ollama`, `ollama-pull-llama` → `/root/.ollama` | ~83.8 GB | **Yes** (server + init) | Model weights (defaults: `gemma4:e2b`, `bge-m3`). |
 | `open-webui` | `open-webui` → `/app/backend/data` | ~1.12 GB | No | `webui.db`, `vector_db/`, `uploads/`, `cache/`. |
-| `neo4j_data` *(new)* | `localai-neo4j-1` → `/data` | ~516 MB | No | Neo4j graph database migrated from host `neo4j/data/` (owned by `7474:7474`). |
-| `neo4j_logs` *(new)* | `localai-neo4j-1` → `/logs` | ~4.1 MB | No | Neo4j text logs (`debug.log`, `neo4j.log`, etc.). |
+| `neo4j_data` *(new)* | `<project>-neo4j-1` (default: `localai-neo4j-1`) → `/data` | ~516 MB | No | Neo4j graph database migrated from host `neo4j/data/` (owned by `7474:7474`). |
+| `neo4j_logs` *(new)* | `<project>-neo4j-1` (default: `localai-neo4j-1`) → `/logs` | ~4.1 MB | No | Neo4j text logs (`debug.log`, `neo4j.log`, etc.). |
 | `langfuse_clickhouse_logs` | `langfuse-clickhouse` → `/var/log/clickhouse-server` | ~133 MB | No | ClickHouse text logs (safe to prune). |
 | `langfuse_postgres_data` | `langfuse-postgres` → `/var/lib/postgresql/data` | ~68 MB | No | Langfuse Postgres 17 PGDATA. |
 | `bifrost_data` | `bifrost` → `/app/data` | ~61 MB | No | SQLite `config.db` + `logs.db`. |

@@ -73,6 +73,8 @@ python start_services.py --upgrade [--update-supabase]     # Pull images (+ opti
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down --remove-orphans
 ```
 
+> **Optional project name**: set `COMPOSE_PROJECT_NAME` in `.env` before first boot to replace the default `localai` prefix (`-p`, `<project>_*` volumes, and `<project>-neo4j-1`). Do not change it after volumes are initialized.
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
