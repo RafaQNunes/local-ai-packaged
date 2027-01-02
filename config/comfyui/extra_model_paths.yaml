@@ -1,0 +1,22 @@
+# Extra read-only model paths for Windows Explorer drop-in models.
+# Primary heavy models live in the WSL2 ext4 named volume `comfyui_models` (/root/ComfyUI/models).
+# Keep `is_default: false` so downloads and ComfyUI-Manager keep targeting WSL2 ext4.
+myhub_shared_models:
+  base_path: /shared_models/
+  is_default: false
+  checkpoints: checkpoints/
+  diffusion_models: |
+    diffusion_models/
+    unet/
+  text_encoders: |
+    text_encoders/
+    clip/
+  clip_vision: clip_vision/
+  configs: configs/
+  controlnet: controlnet/
+  embeddings: embeddings/
+  loras: loras/
+  upscale_models: upscale_models/
+  vae: vae/
+  audio_encoders: audio_encoders/
+  model_patches: model_patches/

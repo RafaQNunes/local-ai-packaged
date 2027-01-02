@@ -105,13 +105,14 @@ def _default_containers(
     running: bool = True,
     langfuse_starting: bool = False,
     supabase_extras_starting: bool = False,
+    comfyui_running: bool | None = False,
 ) -> dict[str, dict[str, Any] | None]:
     """Create a complete fake set of managed optional containers."""
     langfuse_health = "starting" if langfuse_starting else ("healthy" if running else "unhealthy")
     supa_health = (
         "starting" if supabase_extras_starting else ("healthy" if running else "unhealthy")
     )
-    return {
+    containers: dict[str, dict[str, Any] | None] = {
         "localai-neo4j-1": _make_inspect(running=running),
         "langflow": _make_inspect(running=running),
         "qdrant": _make_inspect(running=running),
@@ -129,6 +130,9 @@ def _default_containers(
         "supabase-storage": _make_inspect(running=running, health=supa_health),
         "supabase-studio": _make_inspect(running=running, health=supa_health),
     }
+    if comfyui_running is not None:
+        containers["comfyui"] = _make_inspect(running=comfyui_running)
+    return containers
 
 
 def test_redis_and_core_services_are_excluded() -> None:
@@ -247,6 +251,7 @@ def test_all_target_and_dry_run_do_not_touch_docker_or_state(tmp_path: Path) -> 
         "open-webui",
         "n8n",
         "supabase-extras",
+        "comfyui",
     ]
     assert backend.events == []
     assert not state_file.exists()
@@ -324,6 +329,7 @@ def test_http_api_routes_and_whitelist(tmp_path: Path) -> None:
             "open-webui",
             "n8n",
             "supabase-extras",
+            "comfyui",
         }
 
         conn.request("POST", "/api/control/groups/qdrant/stop")
@@ -810,3 +816,342 @@ def test_validate_project_label_uses_configured_project_name(
             "myhub-neo4j-1",
             _make_inspect(running=True, project="localai"),
         )
+
+
+def test_comfyui_default_desired_false_and_legacy_state_migration(tmp_path: Path) -> None:
+    """ComfyUI must default to desired=False even when absent from legacy state files."""
+    defaults = manage_services.default_desired_state()
+    assert defaults["comfyui"] is False
+    assert defaults["open-webui"] is True
+    assert defaults["n8n"] is True
+
+    state_file = tmp_path / "services-state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "desired": {
+                    "neo4j": False,
+                    "langflow": False,
+                    "qdrant": False,
+                    "langfuse": False,
+                    "open-webui": True,
+                    "n8n": True,
+                    "supabase-extras": True,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    containers = _default_containers(running=True, comfyui_running=False)
+    for name in (
+        "localai-neo4j-1",
+        "langflow",
+        "qdrant",
+        "langfuse-postgres",
+        "langfuse-clickhouse",
+        "langfuse-minio",
+        "langfuse-web",
+        "langfuse-worker",
+    ):
+        containers[name] = _make_inspect(running=False)
+
+    backend = FakeDockerBackend(containers)
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+    snapshot = controller.sync(apply_desired=True, updated_by="startup-reconcile")
+    assert snapshot["desired"]["comfyui"] is False
+    assert snapshot["groups"]["comfyui"]["status"] == "stopped"
+    assert snapshot["in_sync"] is True
+    assert "start:comfyui" not in backend.events
+
+
+def test_comfyui_profile_none_missing_is_in_sync(tmp_path: Path) -> None:
+    """Missing comfyui container (--profile none) is in sync when desired=False, drift when True."""
+    containers = _default_containers(running=True, comfyui_running=None)
+    backend = FakeDockerBackend(containers)
+    state_file = tmp_path / "services-state.json"
+    controller = manage_services.ServiceController(backend=backend, state_path=state_file)
+
+    snapshot = controller.build_snapshot(
+        desired=manage_services.default_desired_state(), updated_by="cli"
+    )
+    assert snapshot["groups"]["comfyui"]["status"] == "missing"
+    assert snapshot["groups"]["comfyui"]["in_sync"] is True
+    assert snapshot["in_sync"] is True
+
+    metrics = controller.get_metrics()
+    assert metrics["groups"]["comfyui"]["status"] == "missing"
+    assert metrics["groups"]["comfyui"]["in_sync"] is True
+    assert metrics["in_sync"] is True
+
+    desired_on = manage_services.default_desired_state()
+    desired_on["comfyui"] = True
+    drift_snapshot = controller.build_snapshot(desired=desired_on, updated_by="cli")
+    assert drift_snapshot["groups"]["comfyui"]["in_sync"] is False
+    assert drift_snapshot["in_sync"] is False
+
+
+def test_detect_profile_falls_back_to_comfyui_label() -> None:
+    """Profile detection prefers Ollama labels and falls back to ComfyUI service labels."""
+    assert manage_services._detect_profile_from_containers(
+        {"comfyui": {"service": "comfyui-gpu", "status": "running"}}
+    ) == ("gpu-nvidia", "comfyui-gpu")
+    assert manage_services._detect_profile_from_containers(
+        {"comfyui": {"service": "comfyui-cpu", "status": "exited"}}
+    ) == ("cpu", "comfyui-cpu")
+    assert manage_services._detect_profile_from_containers(
+        {
+            "ollama": {"service": "ollama-gpu-amd", "status": "exited"},
+            "comfyui": {"service": "comfyui-gpu", "status": "running"},
+        }
+    ) == ("gpu-amd", "ollama-gpu-amd")
+
+
+def test_fetch_comfyui_stats_mock_server() -> None:
+    """fetch_comfyui_stats must aggregate multi-GPU VRAM, detect CPU mode, and tolerate failures."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    response_state: dict[str, Any] = {"status": 200, "body": b"{}"}
+
+    class MockHandler(BaseHTTPRequestHandler):
+        """Return configurable /system_stats payloads for testing."""
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Silence test server stderr output."""
+
+        def do_GET(self) -> None:
+            """Respond to GET /system_stats using response_state."""
+            if self.path != "/system_stats":
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = response_state["body"]
+            self.send_response(response_state["status"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        # Multi-GPU VRAM aggregation (ignores CPU device).
+        response_state["status"] = 200
+        response_state["body"] = json.dumps(
+            {
+                "devices": [
+                    {
+                        "name": "RTX 5060 Ti",
+                        "type": "cuda",
+                        "index": 0,
+                        "vram_total": 16_000_000_000,
+                        "vram_free": 12_000_000_000,
+                    },
+                    {
+                        "name": "RTX 3060",
+                        "type": "cuda",
+                        "index": 1,
+                        "vram_total": 12_000_000_000,
+                        "vram_free": 10_000_000_000,
+                    },
+                    {"name": "cpu", "type": "cpu", "vram_total": 0, "vram_free": 0},
+                ]
+            }
+        ).encode("utf-8")
+        multi = manage_services.fetch_comfyui_stats(base_url, timeout_seconds=2.0)
+        assert multi["reachable"] is True
+        assert multi["stopped"] is False
+        assert multi["cpu_only"] is False
+        assert multi["vram_total_bytes"] == 28_000_000_000
+        assert multi["vram_used_bytes"] == 6_000_000_000
+        assert len(multi["devices"]) == 3
+
+        # CPU-only mode.
+        response_state["body"] = json.dumps(
+            {"devices": [{"name": "cpu", "type": "cpu", "vram_total": 0, "vram_free": 0}]}
+        ).encode("utf-8")
+        cpu_only = manage_services.fetch_comfyui_stats(base_url, timeout_seconds=2.0)
+        assert cpu_only["reachable"] is True
+        assert cpu_only["cpu_only"] is True
+        assert cpu_only["vram_used_bytes"] is None
+        assert cpu_only["vram_total_bytes"] is None
+
+        # Non-200 response.
+        response_state["status"] = 500
+        response_state["body"] = b"boom"
+        err = manage_services.fetch_comfyui_stats(base_url, timeout_seconds=2.0)
+        assert err["reachable"] is False
+        assert err["stopped"] is False
+
+        # Invalid JSON response.
+        response_state["status"] = 200
+        response_state["body"] = b"{not-json"
+        bad_json = manage_services.fetch_comfyui_stats(base_url, timeout_seconds=2.0)
+        assert bad_json["reachable"] is False
+
+        # Invalid URL.
+        assert manage_services.fetch_comfyui_stats("ftp://invalid")["reachable"] is False
+
+        # Non-CPU device without vram_total must NOT be flagged cpu_only.
+        response_state["status"] = 200
+        response_state["body"] = json.dumps(
+            {"devices": [{"name": "AMD Radeon", "type": "rocm", "vram_total": 0, "vram_free": 0}]}
+        ).encode("utf-8")
+        rocm_no_vram = manage_services.fetch_comfyui_stats(base_url, timeout_seconds=2.0)
+        assert rocm_no_vram["reachable"] is True
+        assert rocm_no_vram["cpu_only"] is False
+        assert rocm_no_vram["vram_total_bytes"] is None
+
+        # Booleans, non-finite floats (NaN/Infinity), and vram_free > vram_total must not crash.
+        response_state["body"] = (
+            b'{"devices": ['
+            b'{"name": "Bad", "type": "cuda", "index": true, "vram_total": Infinity, "vram_free": NaN},'
+            b'{"name": "Bool", "type": "cuda", "index": false, "vram_total": true, "vram_free": true},'
+            b'{"name": "Clamp", "type": "cuda", "index": 2, "vram_total": 1000, "vram_free": 1500}'
+            b"]}"
+        )
+        edge = manage_services.fetch_comfyui_stats(base_url, timeout_seconds=2.0)
+        assert edge["reachable"] is True
+        assert edge["cpu_only"] is False
+        assert edge["devices"][0]["index"] is None
+        assert edge["devices"][0]["vram_total"] is None
+        assert edge["devices"][1]["index"] is None
+        assert edge["devices"][1]["vram_total"] is None
+        assert edge["devices"][2]["index"] == 2
+        assert edge["devices"][2]["vram_free"] == 1000
+        assert edge["devices"][2]["vram_used"] == 0
+        assert edge["vram_total_bytes"] == 1000
+        assert edge["vram_used_bytes"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_get_metrics_skips_comfyui_poll_when_stopped_and_formats_table(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """get_metrics must skip polling ComfyUI when stopped and poll only when running."""
+    poll_calls = 0
+
+    def fake_ollama(url: str) -> dict[str, Any]:
+        return {"reachable": False, "vram_bytes": None, "models": []}
+
+    def fake_comfyui(url: str) -> dict[str, Any]:
+        nonlocal poll_calls
+        poll_calls += 1
+        return {
+            "reachable": True,
+            "stopped": False,
+            "vram_used_bytes": 2 * 1024**3,
+            "vram_total_bytes": 16 * 1024**3,
+            "cpu_only": False,
+            "devices": [{"name": "RTX 5060 Ti", "type": "cuda"}],
+        }
+
+    monkeypatch.setattr(manage_services, "fetch_ollama_ps", fake_ollama)
+    monkeypatch.setattr(manage_services, "fetch_comfyui_stats", fake_comfyui)
+
+    stopped_controller = manage_services.ServiceController(
+        backend=FakeDockerBackend(_default_containers(running=True, comfyui_running=False)),
+        state_path=tmp_path / "stopped.json",
+    )
+    stopped_metrics = stopped_controller.get_metrics()
+    assert poll_calls == 0
+    assert stopped_metrics["comfyui"]["stopped"] is True
+    assert stopped_metrics["comfyui"]["reachable"] is False
+    assert "ComfyUI VRAM: stopped" in manage_services.format_metrics_table(stopped_metrics)
+
+    running_controller = manage_services.ServiceController(
+        backend=FakeDockerBackend(_default_containers(running=True, comfyui_running=True)),
+        state_path=tmp_path / "running.json",
+    )
+    running_metrics = running_controller.get_metrics()
+    assert poll_calls == 1
+    assert running_metrics["comfyui"]["reachable"] is True
+    assert "ComfyUI VRAM: 2.0 GiB / 16.0 GiB" in manage_services.format_metrics_table(
+        running_metrics
+    )
+
+
+def test_start_services_refresh_passes_apply_desired_in_public_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """refresh_optional_services_state must pass --apply-desired only in public mode."""
+    recorded: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> Any:
+        recorded.append(cmd)
+        return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(start_services.subprocess, "run", fake_run)
+    start_services.refresh_optional_services_state(environment="private")
+    start_services.refresh_optional_services_state(environment="public")
+    assert len(recorded) == 2
+    assert "--apply-desired" not in recorded[0]
+    assert "--apply-desired" in recorded[1]
+
+
+def test_start_all_skips_missing_profile_scoped_comfyui_and_sync_guards_corrupt_state(
+    tmp_path: Path,
+) -> None:
+    """Bulk 'start all' skips missing comfyui; explicit start fails; sync refuses corrupt JSON."""
+    containers = _default_containers(
+        running=False,
+        langfuse_starting=True,
+        supabase_extras_starting=True,
+        comfyui_running=None,
+    )
+    backend = FakeDockerBackend(containers)
+    state_file = tmp_path / "services-state.json"
+    controller = manage_services.ServiceController(
+        backend=backend, state_path=state_file, health_poll_seconds=0.01
+    )
+
+    dry_plan = controller.set_groups_running(["all"], running=True, updated_by="cli", dry_run=True)
+    assert "skipped missing comfyui" in dry_plan["planned_actions"]
+    assert dry_plan["desired"]["comfyui"] is False
+    assert backend.events == []
+
+    snapshot = controller.set_groups_running(["all"], running=True, updated_by="cli")
+    assert "skipped missing comfyui" in snapshot["actions"]
+    assert snapshot["desired"]["comfyui"] is False
+    assert snapshot["desired"]["n8n"] is True
+    assert snapshot["in_sync"] is True
+    assert state_file.exists()
+    assert json.loads(state_file.read_text(encoding="utf-8"))["desired"]["comfyui"] is False
+
+    with pytest.raises(manage_services.ControlError, match="comfyui"):
+        controller.set_groups_running(["comfyui"], running=True, updated_by="cli")
+
+    corrupt_state = tmp_path / "corrupt-state.json"
+    corrupt_state.write_text("{corrupt", encoding="utf-8")
+    corrupt_backend = FakeDockerBackend(_default_containers(running=False, comfyui_running=False))
+    corrupt_controller = manage_services.ServiceController(
+        backend=corrupt_backend, state_path=corrupt_state
+    )
+    with pytest.raises(manage_services.ControlError, match="corrupt"):
+        corrupt_controller.sync(apply_desired=True, updated_by="start_services")
+    assert corrupt_backend.events == []
+    assert len(list(tmp_path.glob("corrupt-state.json.corrupt.*"))) == 1
+
+
+def test_format_metrics_table_rejects_boolean_vram() -> None:
+    """format_metrics_table must not treat boolean VRAM values as 0/1 byte integers."""
+    payload = {
+        "detected_profile": "gpu-nvidia",
+        "totals": {"running": 1, "total": 1, "mem_bytes": 0, "cpu_percent": 0.0},
+        "ollama": {"reachable": False, "vram_bytes": None},
+        "comfyui": {
+            "reachable": True,
+            "stopped": False,
+            "cpu_only": False,
+            "vram_used_bytes": True,
+            "vram_total_bytes": True,
+        },
+        "containers": {},
+    }
+    table = manage_services.format_metrics_table(payload)
+    assert "ComfyUI VRAM: online" in table

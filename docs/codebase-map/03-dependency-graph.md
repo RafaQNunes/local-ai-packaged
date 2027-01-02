@@ -22,6 +22,7 @@ flowchart LR
     BF_BASE["bifrost/config.base.json"]
     SX_BASE["searxng/settings-base.yml"]
     CH_XML["langfuse/clickhouse/*.xml"]
+    COMFY_CFG["comfyui/{entrypoint-wrapper.sh,pre-start.sh,extra_model_paths.yaml}"]
   end
 
   subgraph DASH["dashboard/ (100% tracked static UI)"]
@@ -73,6 +74,7 @@ flowchart LR
   DC --> CTRL_STUB
   DC --> BF_CFG
   DC --> CH_XML
+  DC --> COMFY_CFG
   DC --> SX_GEN
   DC --> D_CFG
   DC --> D_HTML
@@ -103,7 +105,7 @@ flowchart LR
 
 - **`docker-compose.yml` is the hub**: includes `supabase/docker/docker-compose.yml`, mounts tracked configs from `config/` (`caddy/`, `langfuse/clickhouse/`), pure static UI from `dashboard/`, and runtime/host data from `${DATA_DIR:-./data}/`.
 - **Clean runtime generation**: `start_services.py` reads tracked templates in `config/` and writes generated runtime files strictly under `data/runtime/` (`bifrost/config.json`, `dashboard/config.json`, `searxng/settings.yml`) plus scoped LF `supabase/docker/.env`.
-- **State bridge**: `manage_services.py` resolves its host-CLI default state path from `DATA_DIR` (`data/state/services-state.json`) and writes atomically with cross-process file lock + `fsync`; `start_services.py` invokes `manage_services.py sync --updated-by start_services` after boot.
+- **State bridge**: `manage_services.py` resolves its host-CLI default state path from `DATA_DIR` (`data/state/services-state.json`) and writes atomically with cross-process file lock + `fsync`; `start_services.py` invokes `manage_services.py sync --updated-by start_services` after boot (adding `--apply-desired` in `public` mode).
 - **Strict Caddy isolation**: `caddy` mounts `./dashboard:/srv/dashboard:ro` and `${DATA_DIR:-./data}/runtime/dashboard:/srv/runtime/dashboard:ro`, never touching `data/state/`.
 - **No circular dependencies**: All Python modules (`start_services.py`, `manage_services.py`) are stdlib-only and independent; `start_services.py` only shells out to `manage_services.py`.
 - **Unwired local files**: `archive/` (`n8n_pipe.py`, legacy workflows, unmounted Bifrost JSON exports, pre-volume Neo4j backup) is gitignored and never loaded automatically.

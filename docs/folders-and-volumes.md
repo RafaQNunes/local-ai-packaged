@@ -2,7 +2,7 @@
 
 The stack follows a **3-bucket architecture** with two storage backends:
 
-- **`config/` (tracked)**: static configs and templates (`caddy/`, `bifrost/`, `searxng/`, `langfuse/clickhouse/`).
+- **`config/` (tracked)**: static configs and templates (`caddy/`, `bifrost/`, `searxng/`, `langfuse/clickhouse/`, `comfyui/`).
 - **`${DATA_DIR:-./data}/` (gitignored bind mounts)**: single unified host-data root for cross-container user files (`shared/`), host-accessible service backups (`services/`), control-plane state (`state/`), and generated runtime configs (`runtime/`).
 - **Docker named volumes (`localai_*`, or `<COMPOSE_PROJECT_NAME>_*`)**: stored inside Docker Engine's WSL2 `ext4` virtual disk (on Windows, under `docker-data/DockerDesktopWSL/disk`). Always prefer named volumes for databases, caches, and heavy ML weights.
 
@@ -20,12 +20,17 @@ h:\MyHub\
 │   │   └── config.base.json
 │   ├── searxng/
 │   │   └── settings-base.yml
-│   └── langfuse/
-│       └── clickhouse/            # config.d/*.xml + users.d/*.xml
+│   ├── langfuse/
+│   │   └── clickhouse/            # config.d/*.xml + users.d/*.xml
+│   └── comfyui/                   # entrypoint-wrapper.sh, pre-start.sh, extra_model_paths.yaml
 ├── data/                          # 100% gitignored (DATA_DIR=./data)
 │   ├── shared/                    # Cross-container user files
 │   │   ├── inbox/                 # n8n LocalFileTrigger / RAG drop zone
-│   │   ├── media/                 # Future ComfyUI inputs/outputs/workflows
+│   │   ├── media/                 # ComfyUI inputs/outputs/workflows + read-only drop-in models
+│   │   │   ├── input/
+│   │   │   ├── output/
+│   │   │   ├── workflows/
+│   │   │   └── models/            # checkpoints, diffusion_models, loras, vae, text_encoders, controlnet, upscale_models, embeddings
 │   │   ├── projects/              # Future OpenCode / T3 Code workspace
 │   │   └── vault/                 # Future Obsidian vault
 │   ├── services/
@@ -55,6 +60,8 @@ h:\MyHub\
 | Host folder / file | Container → internal path | Mode | Shared? | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `${DATA_DIR}/shared/` | `n8n` → `/data/shared` *(+ future containers below)* | `rw` | Ready for multi-container sharing | User & cross-container hub: `inbox/`, `media/`, `projects/`, `vault/`. |
+| `${DATA_DIR}/shared/media/{input,output,workflows}/` | `comfyui` → `/root/ComfyUI/{input,output,user/default/workflows}` | `rw` | **Yes** (`n8n` + `comfyui`) | Generated artifacts and workflows shared with `n8n` (`/data/shared/media/...`). |
+| `${DATA_DIR}/shared/media/models/` | `comfyui` → `/shared_models` | `ro` | **Yes** (Explorer drop-in) | Optional read-only extra model drop-in folder (`is_default: false` via `extra_model_paths.yaml`); primary heavy models stay in `comfyui_models`. |
 | `${DATA_DIR}/services/n8n/backup/` | `n8n` → `/backup` | `rw` | No | Target for workflow export/import (`n8n export:workflow --output=/backup`). |
 | `${DATA_DIR}/state/` | `stack-control` → `/state` | `rw` | No | `services-state.json`, `.services-state.json.lock`, and corrupt-state backups. **Never mounted in Caddy.** |
 | `${DATA_DIR}/runtime/dashboard/` | `caddy` → `/srv/runtime/dashboard` | `ro` | No | Generated `config.json` served at `/config.json` (directory mount avoids single-file inode staleness). |
@@ -69,6 +76,9 @@ h:\MyHub\
 | [`config/caddy/Caddyfile`](../config/caddy/Caddyfile) | `caddy` → `/etc/caddy/Caddyfile` | `ro` | Reverse proxy routes, security headers, `/config.json` handler, addon import. |
 | [`config/caddy/addons/`](../config/caddy/addons) | `caddy` → `/etc/caddy/addons` | `ro` | In `private` mode, `private-control.caddy` overlays `dashboard-api/control.conf` (injects `X-Control-Token`). |
 | [`config/langfuse/clickhouse/`](../config/langfuse/clickhouse) | `langfuse-clickhouse` → `/etc/clickhouse-server/...` | `ro` | 3 XML files (`low-memory.xml`, `disable-logs.xml`, `low-memory-profile.xml`). |
+| [`config/comfyui/entrypoint-wrapper.sh`](../config/comfyui/entrypoint-wrapper.sh) | `comfyui` → `/etc/myhub-comfyui/entrypoint-wrapper.sh` | `ro` | Safely maps `COMFYUI_CUDA_VISIBLE_DEVICES`, appends `--extra-model-paths-config`, delegates to `/runner-scripts/entrypoint.sh`. |
+| [`config/comfyui/pre-start.sh`](../config/comfyui/pre-start.sh) | `comfyui` → `/root/user-scripts/pre-start.sh` | `ro` | Idempotently clones `ComfyUI-MultiGPU` when `COMFYUI_INSTALL_MULTIGPU=true` (LF endings enforced by `.gitattributes`). |
+| [`config/comfyui/extra_model_paths.yaml`](../config/comfyui/extra_model_paths.yaml) | `comfyui` → `/etc/myhub-comfyui/extra_model_paths.yaml` | `ro` | Maps `/shared_models/` (`is_default: false`) for read-only Windows drop-in models. |
 | [`manage_services.py`](../manage_services.py) | `stack-control` → `/app/manage_services.py` | `ro` | CLI and private authenticated HTTP control + metrics API. |
 | `/var/run/docker.sock` | `docker-socket-proxy` → `/var/run/docker.sock` | `ro` | **Private mode only** on internal network `control-internal` (`CONTAINERS=1`, `POST=1`, `ALLOW_START=1`, `ALLOW_STOP=1`). |
 
@@ -108,6 +118,9 @@ h:\MyHub\
 | `n8n_storage` | `n8n` → `/home/node/.n8n` | ~2 KB | No | Encryption config, event logs, community nodes (workflows live in `db`). |
 | `caddy-data` / `caddy-config` | `caddy` → `/data`, `/config` | ~2 KB | No | TLS certs & autosave. |
 | `qdrant_storage` | `qdrant` → `/qdrant/storage` | <1 KB | No | Vector database storage. |
+| `comfyui_storage` | `comfyui` → `/root` | varies | No | ComfyUI runtime/user environment on WSL2 `ext4`. |
+| `comfyui_models` | `comfyui` → `/root/ComfyUI/models` | varies | No | Primary heavy image/video/audio model weights on WSL2 `ext4`. |
+| `comfyui_custom_nodes` | `comfyui` → `/root/ComfyUI/custom_nodes` | varies | No | Installed custom nodes (incl. `ComfyUI-MultiGPU` when enabled). |
 
 ---
 
@@ -127,9 +140,13 @@ h:\MyHub\
 ```mermaid
 flowchart LR
   shared["data/shared/"] --> n8n
-  shared -. "media/" .-> ComfyUI["ComfyUI (future)"]
+  shared -- "media/{input,output,workflows}" --> ComfyUI["ComfyUI (optional)"]
+  shared -- "media/models (ro)" --> ComfyUI
   shared -. "projects/" .-> Code["OpenCode / T3 Code (future)"]
   shared -. "vault/" .-> Obsidian["Obsidian (future)"]
+  cm[("comfyui_models (ext4)")] --> ComfyUI
+  cn[("comfyui_custom_nodes")] --> ComfyUI
+  cs[("comfyui_storage")] --> ComfyUI
   st["supabase/docker/volumes/storage"] --> storage[supabase-storage]
   st --> imgproxy[supabase-imgproxy]
   fn["supabase/docker/volumes/functions"] --> edge[supabase-edge-functions]

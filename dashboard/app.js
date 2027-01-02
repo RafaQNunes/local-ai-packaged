@@ -25,6 +25,8 @@
       '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>',
     gateway:
       '<rect x="3" y="3" width="6" height="6" rx="1"></rect><rect x="15" y="3" width="6" height="6" rx="1"></rect><rect x="9" y="15" width="6" height="6" rx="1"></rect><path d="M6 9v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 13v2"></path>',
+    image:
+      '<rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline>',
   };
 
   const SERVICE_SECTIONS = [
@@ -68,6 +70,21 @@
           description: "Visual low-code RAG and multi-agent flow builder.",
           impactNote: "Nothing depends on it",
           icon: "flow",
+        },
+        {
+          id: "comfyui",
+          name: "ComfyUI",
+          configKey: "comfyui",
+          controlGroup: "comfyui",
+          containers: ["comfyui"],
+          localUrl: "http://localhost:8188",
+          probeUrl: "http://localhost:8188/system_stats",
+          internalDns: "http://comfyui:8188",
+          description: "Node-based image, video, and audio generation UI (GPU/CPU profiles).",
+          impactNote: "Optional (stopped by default)",
+          icon: "image",
+          onlineNote: "Commented in Caddyfile by default (no built-in auth).",
+          defaultCommentedInCaddy: true,
         },
         {
           id: "ollama",
@@ -216,6 +233,7 @@
   const INTERNAL_DNS_ITEMS = [
     { label: "Ollama", value: "http://ollama:11434" },
     { label: "Bifrost Gateway (OpenAI API)", value: "http://bifrost:4000/v1" },
+    { label: "ComfyUI API", value: "http://comfyui:8188" },
     { label: "n8n", value: "http://n8n:5678" },
     { label: "Qdrant", value: "http://qdrant:6333" },
     { label: "Kong (Supabase)", value: "http://kong:8000" },
@@ -235,6 +253,7 @@
     "ollama",
     "searxng",
     "bifrost",
+    "comfyui",
   ];
 
   function loadSavedTheme() {
@@ -684,7 +703,7 @@
       stopAllBtn.disabled = state.controlBusy;
       syncBtn.disabled = state.controlBusy;
       toolbarHint.textContent =
-        "· 7 controllable · protected core: db, pooler, envoy, rest, auth, redis, bifrost, caddy, stack-control, docker-socket-proxy";
+        "· 8 controllable · protected core: db, pooler, envoy, rest, auth, redis, bifrost, caddy, stack-control, docker-socket-proxy";
     } else {
       syncBadge.hidden = true;
       toolbarHint.textContent =
@@ -741,6 +760,44 @@
       vramEl.textContent = "Offline";
       vramSubEl.textContent = "Ollama /api/ps unreachable";
     }
+
+    const comfyVramEl = document.getElementById("metric-comfyui-vram");
+    const comfyVramSubEl = document.getElementById("metric-comfyui-vram-sub");
+    if (comfyVramEl && comfyVramSubEl) {
+      const comfy = state.metrics.comfyui || {};
+      const comfyGroup = getGroupInfo("comfyui");
+      if (comfyGroup && comfyGroup.status === "missing") {
+        comfyVramEl.textContent = "Not active";
+        comfyVramSubEl.textContent = "Absent on current profile";
+      } else if (comfy.stopped) {
+        comfyVramEl.textContent = "Stopped";
+        comfyVramSubEl.textContent = "Start ComfyUI to poll /system_stats";
+      } else if (comfy.reachable) {
+        if (comfy.cpu_only) {
+          comfyVramEl.textContent = "CPU mode";
+          comfyVramSubEl.textContent = "No GPU VRAM reported · /system_stats";
+        } else if (
+          typeof comfy.vram_used_bytes === "number" &&
+          typeof comfy.vram_total_bytes === "number"
+        ) {
+          comfyVramEl.textContent =
+            formatBytes(comfy.vram_used_bytes) + " / " + formatBytes(comfy.vram_total_bytes);
+          const devices = Array.isArray(comfy.devices)
+            ? comfy.devices.filter((d) => d && d.type !== "cpu")
+            : [];
+          comfyVramSubEl.textContent =
+            devices.length > 0
+              ? devices.map((d) => d.name || d.type || "GPU").join(", ")
+              : "via /system_stats";
+        } else {
+          comfyVramEl.textContent = "Online";
+          comfyVramSubEl.textContent = "No VRAM reported · /system_stats";
+        }
+      } else {
+        comfyVramEl.textContent = "Offline";
+        comfyVramSubEl.textContent = "ComfyUI /system_stats unreachable";
+      }
+    }
   }
 
   function getGroupInfo(groupName) {
@@ -762,6 +819,7 @@
       return null;
     }
     const containerMap = state.metrics.containers;
+    let existsCount = 0;
     let liveCount = 0;
     let totalCount = serviceContainers.length;
     let memBytes = 0;
@@ -770,6 +828,9 @@
 
     for (const cname of serviceContainers) {
       const info = containerMap[cname];
+      if (info) {
+        existsCount += 1;
+      }
       if (info && info.running) {
         liveCount += 1;
         memBytes += Number(info.mem_bytes || 0);
@@ -787,6 +848,7 @@
     const barDenom = singleLimit || 1024 * 1024 * 1024;
     const barPct = liveCount === 0 ? 0 : Math.min(100, (memBytes / barDenom) * 100);
     return {
+      existsCount,
       liveCount,
       totalCount,
       memBytes,
@@ -863,11 +925,13 @@
           statusKey = "checking";
         } else if (!target.badgeOverride && svcMetrics) {
           statusKey =
-            svcMetrics.liveCount === 0
-              ? "stopped"
-              : svcMetrics.liveCount < svcMetrics.totalCount
-                ? "partial"
-                : "online";
+            svcMetrics.existsCount === 0
+              ? "missing"
+              : svcMetrics.liveCount === 0
+                ? "stopped"
+                : svcMetrics.liveCount < svcMetrics.totalCount
+                  ? "partial"
+                  : "online";
         } else if (!target.badgeOverride && groupInfo) {
           statusKey =
             groupInfo.status === "running"
@@ -949,7 +1013,7 @@
         card.appendChild(top);
         card.appendChild(desc);
 
-        if (svcMetrics) {
+        if (svcMetrics && svcMetrics.existsCount > 0) {
           const metricsBox = document.createElement("div");
           metricsBox.className = "card-metrics";
 
@@ -1028,17 +1092,32 @@
         footer.appendChild(meta);
 
         if (showLocalControl && service.controlGroup && groupInfo) {
-          const shouldStart = groupInfo.status === "stopped" || groupInfo.status === "missing";
+          const isMissing = groupInfo.status === "missing";
+          const shouldStart = groupInfo.status === "stopped" || isMissing;
           const toggleBtn = document.createElement("button");
           toggleBtn.type = "button";
-          toggleBtn.className = "ctrl-btn " + (shouldStart ? "ctrl-btn-start" : "ctrl-btn-stop");
-          toggleBtn.disabled = state.controlBusy;
+          toggleBtn.className =
+            "ctrl-btn " +
+            (shouldStart ? "ctrl-btn-start" : "ctrl-btn-stop") +
+            (isMissing ? " is-unavailable" : "");
+          toggleBtn.disabled = state.controlBusy || isMissing;
           toggleBtn.dataset.toggleGroup = service.controlGroup;
+          if (isMissing) {
+            toggleBtn.title = "Container not created for the active stack profile";
+          }
           toggleBtn.setAttribute(
             "aria-label",
-            (shouldStart ? "Start " : "Stop ") + service.name
+            isMissing
+              ? service.name + " unavailable"
+              : (shouldStart ? "Start " : "Stop ") + service.name
           );
-          toggleBtn.textContent = isBusyTarget ? "Working…" : shouldStart ? "Start" : "Stop";
+          toggleBtn.textContent = isBusyTarget
+            ? "Working…"
+            : isMissing
+              ? "Unavailable"
+              : shouldStart
+                ? "Start"
+                : "Stop";
           toggleBtn.addEventListener("click", () =>
             runControlAction(
               "/api/control/groups/" +

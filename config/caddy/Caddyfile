@@ -67,6 +67,13 @@
 #     reverse_proxy bifrost:4000
 # }
 
+# # ComfyUI (Image, Video & Audio Generation UI)
+# # Uncomment only when COMFYUI_HOSTNAME is set and protected behind auth (ComfyUI has no built-in auth).
+# {$COMFYUI_HOSTNAME} {
+#     import security_headers
+#     reverse_proxy comfyui:8188
+# }
+
 # Supabase (Envoy API gateway alias: kong)
 {$SUPABASE_HOSTNAME} {
     import security_headers

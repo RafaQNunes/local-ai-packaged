@@ -38,7 +38,7 @@ Manual host invocation (`start_services.py`) with optional `--profile {cpu|gpu-n
 
 1. `main()` parses CLI args. If `--init-env`, creates `.env` (25 secrets + paired JWTs) and calls `ensure_data_directories(resolve_data_dir(...))`. If `--check`, delegates to `run_preflight_checks()` and returns without mutating files or containers.
 2. `validate_env_file()` requires `.env`, enforces `ENCRYPTION_KEY` matches `^[0-9a-fA-F]{64}$`, rejects `@%:/` in `POSTGRES_PASSWORD` and empty `CUDA_VISIBLE_DEVICES=""`, warns on default secrets / legacy `BIFROST_LANGFUSE_AUTH` / invalid raw `BIFROST_LANGFUSE_*` or `LANGFLOW_LANGFUSE_*` key pairs / short `BIFROST_ENCRYPTION_KEY` / localhost `LANGFUSE_BASE_URL` (never printing secret values), and checks public-mode hardening (`LANGFLOW_AUTO_LOGIN`, `NEXTAUTH_URL`, `LETSENCRYPT_EMAIL`).
-3. `resolve_data_dir()` reads `DATA_DIR` with Docker Compose precedence (**environment > `.env` > `./data`**), rejecting `~` tilde paths, enforcing `repo_root` containment for relative paths, and rejecting symlinks/junctions for all paths (including external absolute drives). `ensure_data_directories()` creates or checks `DATA_SUBDIRS` (`shared/{inbox,media,projects,vault}`, `services/n8n/backup`, `state`, `runtime/{bifrost,searxng,dashboard}`).
+3. `resolve_data_dir()` reads `DATA_DIR` with Docker Compose precedence (**environment > `.env` > `./data`**), rejecting `~` tilde paths, enforcing `repo_root` containment for relative paths, and rejecting symlinks/junctions for all paths (including external absolute drives). `ensure_data_directories()` creates or checks `DATA_SUBDIRS` (`shared/{inbox,media,projects,vault}`, `shared/media/{input,output,workflows}`, 8 `shared/media/models/*` subfolders, `services/n8n/backup`, `state`, `runtime/{bifrost,searxng,dashboard}`).
 4. `resolve_and_sync_stack_profile()` treats `.env` `STACK_PROFILE` as the single source of truth (auto-writes explicit `--profile` on empty `.env`, prompts interactively if omitted, confirms on conflict or cancels with exit `1`).
 5. `apply_bifrost_langfuse_config()` validates raw Langfuse v4 keys, copies `config/bifrost/config.base.json` → `data/runtime/bifrost/config.json` if missing, toggles `plugins[name="otel"].enabled` (respecting `--dry-run`), and recreates only `bifrost` when `--apply-langfuse` is passed.
 6. `clone_supabase_repo()` sparse-clones `supabase/supabase.git` (`docker/` cone, `master`) if `supabase/docker/docker-compose.yml` is absent (refusing to delete initialized PG data). Only runs `git pull` when `--update-supabase` is passed.
@@ -47,7 +47,7 @@ Manual host invocation (`start_services.py`) with optional `--profile {cpu|gpu-n
 9. `generate_dashboard_config()` atomically writes escaped JSON to `data/runtime/dashboard/config.json` (omitting `stack_profile` and commented/unset services in public mode).
 10. `generate_searxng_secret_key()` copies `config/searxng/settings-base.yml` → `data/runtime/searxng/settings.yml` if missing, replaces `ultrasecretkey` with `secrets.token_hex(32)`, and warns if deprecated `redis:` appears.
 11. If `--upgrade`, `pull_images()` pulls images; then `stop_existing_containers()` runs `down` and `start_local_ai()` runs unified `up -d --remove-orphans`.
-12. `refresh_optional_services_state()` runs `manage_services.py sync --updated-by start_services` (`30s` timeout), then `main()` prints the Dashboard URL.
+12. `refresh_optional_services_state(environment=args.environment)` runs `manage_services.py sync --updated-by start_services` in `private` mode (and adds `--apply-desired` in `public` mode where `stack-control` does not run) with a `30s` timeout, then `main()` prints the Dashboard URL.
 
 ## Data touched
 
@@ -74,7 +74,7 @@ Manual host invocation (`start_services.py`) with optional `--profile {cpu|gpu-n
 
 ## What is NOT in this flow
 
-- Does **not** stop optional groups during boot (`refresh_optional_services_state()` is read-only `sync`, without `--apply-desired`); in private mode, `stack-control` reconciles them asynchronously via `RECONCILE_ON_START=true`.
+- In `private` mode, does **not** stop optional groups during boot (`refresh_optional_services_state(environment="private")` omits `--apply-desired`); `stack-control` reconciles them asynchronously via `RECONCILE_ON_START=true`. In `public` mode, `refresh_optional_services_state(environment="public")` passes `--apply-desired` directly so desired-off groups (such as `comfyui`) stay stopped.
 - Does **not** validate external Bifrost cloud provider keys or pull external Bifrost models.
 
 ## Observations — CONFIRMED

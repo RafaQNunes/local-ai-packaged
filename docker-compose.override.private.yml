@@ -98,6 +98,18 @@ services:
     ports:
       - 127.0.0.1:11434:11434
 
+  comfyui-cpu:
+    ports:
+      - 127.0.0.1:8188:8188
+
+  comfyui-gpu:
+    ports:
+      - 127.0.0.1:8188:8188
+
+  comfyui-gpu-amd:
+    ports:
+      - 127.0.0.1:8188:8188
+
   docker-socket-proxy:
     image: tecnativa/docker-socket-proxy:${DOCKER_SOCKET_PROXY_VERSION:-lts}
     container_name: docker-socket-proxy
@@ -161,6 +173,7 @@ services:
       - CONTROL_PORT=8095
       - RECONCILE_ON_START=true
       - OLLAMA_URL=http://ollama:11434
+      - COMFYUI_URL=http://comfyui:8188
       - STACK_CONTROL_TOKEN=${STACK_CONTROL_TOKEN:?Run start_services.py to initialize STACK_CONTROL_TOKEN}
       - DASHBOARD_HOSTNAME=${DASHBOARD_HOSTNAME:-:${DASHBOARD_PORT:-8090}}
       - DASHBOARD_PORT=${DASHBOARD_PORT:-8090}

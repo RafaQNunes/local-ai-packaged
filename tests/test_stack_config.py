@@ -7,10 +7,12 @@ import json
 import os
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+
 import start_services
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1320,3 +1322,335 @@ def test_no_hardcoded_localai_string_literals_in_python_scripts() -> None:
             f"Hardcoded 'localai' literal(s) found in {script_name} outside DEFAULT_PROJECT_NAME: "
             f"{leaks}"
         )
+
+
+def test_comfyui_compose_assets_and_config_invariants(tmp_path: Path) -> None:
+    """Verify ComfyUI Compose definitions, scripts, extra model paths, Caddy, and redaction."""
+    compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    for token in (
+        "  comfyui_storage:\n",
+        "  comfyui_models:\n",
+        "  comfyui_custom_nodes:\n",
+        "container_name: comfyui",
+        "shm_size: ${COMFYUI_SHM_SIZE:-4g}",
+        "aliases:\n        - comfyui",
+        'entrypoint: ["bash", "/etc/myhub-comfyui/entrypoint-wrapper.sh"]',
+        "- comfyui_storage:/root",
+        "- comfyui_models:/root/ComfyUI/models",
+        "- comfyui_custom_nodes:/root/ComfyUI/custom_nodes",
+        "- ${DATA_DIR:-./data}/shared/media/input:/root/ComfyUI/input",
+        "- ${DATA_DIR:-./data}/shared/media/output:/root/ComfyUI/output",
+        "- ${DATA_DIR:-./data}/shared/media/workflows:/root/ComfyUI/user/default/workflows",
+        "- ${DATA_DIR:-./data}/shared/media/models:/shared_models:ro",
+        "- ./config/comfyui/entrypoint-wrapper.sh:/etc/myhub-comfyui/entrypoint-wrapper.sh:ro",
+        "- ./config/comfyui/pre-start.sh:/root/user-scripts/pre-start.sh:ro",
+        "- ./config/comfyui/extra_model_paths.yaml:/etc/myhub-comfyui/extra_model_paths.yaml:ro",
+        "if command -v curl >/dev/null 2>&1; then curl -sf -m 3 http://127.0.0.1:8188/system_stats >/dev/null; else python3 -c",
+        "  comfyui-cpu:\n",
+        "  comfyui-gpu:\n",
+        "  comfyui-gpu-amd:\n",
+        "yanwk/comfyui-boot:${COMFYUI_CPU_TAG:-cpu}",
+        "yanwk/comfyui-boot:${COMFYUI_NVIDIA_TAG:-cu130-megapak}",
+        "yanwk/comfyui-boot:${COMFYUI_AMD_TAG:-rocm}",
+        "COMFYUI_CUDA_VISIBLE_DEVICES=${COMFYUI_CUDA_VISIBLE_DEVICES:-}",
+        "count: ${COMFYUI_GPU_COUNT:-all}",
+        "OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}",
+        "ENABLE_IMAGE_GENERATION=${OPEN_WEBUI_ENABLE_IMAGE_GENERATION:-true}",
+        "IMAGE_GENERATION_ENGINE=${OPEN_WEBUI_IMAGE_GENERATION_ENGINE:-comfyui}",
+        "COMFYUI_BASE_URL=${OPEN_WEBUI_COMFYUI_BASE_URL:-http://comfyui:8188}",
+        "COMFYUI_HOSTNAME=${COMFYUI_HOSTNAME:-:8010}",
+    ):
+        assert token in compose, f"Missing expected ComfyUI Compose token: {token}"
+
+    open_webui_section = compose.split("  open-webui:\n", 1)[1].split("  bifrost:\n", 1)[0]
+    assert "depends_on:" not in open_webui_section
+    assert "comfyui-gpu" not in open_webui_section
+
+    private_override = (
+        (REPO_ROOT / "docker-compose.override.private.yml")
+        .read_text(encoding="utf-8")
+        .replace("\r\n", "\n")
+    )
+    for svc in ("comfyui-cpu:", "comfyui-gpu:", "comfyui-gpu-amd:"):
+        assert f"  {svc}\n    ports:\n      - 127.0.0.1:8188:8188" in private_override
+    assert "COMFYUI_URL=http://comfyui:8188" in private_override
+
+    gitattributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.sh text eol=lf" in gitattributes
+
+    for sh_name in ("entrypoint-wrapper.sh", "pre-start.sh"):
+        sh_path = REPO_ROOT / "config" / "comfyui" / sh_name
+        assert sh_path.is_file()
+        assert b"\r\n" not in sh_path.read_bytes(), f"{sh_name} must use LF line endings"
+
+    wrapper = (REPO_ROOT / "config" / "comfyui" / "entrypoint-wrapper.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "COMFYUI_CUDA_VISIBLE_DEVICES" in wrapper
+    assert 'export CUDA_VISIBLE_DEVICES="${trimmed_cuda}"' in wrapper
+    assert "unset CUDA_VISIBLE_DEVICES" in wrapper
+    assert "--extra-model-paths-config" in wrapper
+    assert "/runner-scripts/entrypoint.sh" in wrapper
+
+    pre_start = (REPO_ROOT / "config" / "comfyui" / "pre-start.sh").read_text(encoding="utf-8")
+    assert "COMFYUI_INSTALL_MULTIGPU" in pre_start
+    assert "GIT_TERMINAL_PROMPT=0" in pre_start
+    assert "${TARGET_DIR}/.git" in pre_start
+    assert "${TARGET_DIR}/__init__.py" in pre_start
+    assert "https://github.com/pollockjj/ComfyUI-MultiGPU.git" in pre_start
+    assert "/root/ComfyUI/custom_nodes/ComfyUI-MultiGPU" in pre_start
+
+    extra_paths = (REPO_ROOT / "config" / "comfyui" / "extra_model_paths.yaml").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "myhub_shared_models:",
+        "base_path: /shared_models/",
+        "is_default: false",
+        "checkpoints:",
+        "diffusion_models:",
+        "unet/",
+        "text_encoders:",
+        "clip/",
+        "clip_vision:",
+        "configs:",
+        "controlnet:",
+        "embeddings:",
+        "loras:",
+        "upscale_models:",
+        "vae:",
+        "audio_encoders:",
+        "model_patches:",
+    ):
+        assert token in extra_paths
+
+    caddyfile = (REPO_ROOT / "config" / "caddy" / "Caddyfile").read_text(encoding="utf-8")
+    assert "# {$COMFYUI_HOSTNAME} {" in caddyfile
+    assert "\n{$COMFYUI_HOSTNAME} {" not in caddyfile
+
+    env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    for token in (
+        ":8001-:8010",
+        "# COMFYUI_HOSTNAME=comfyui.yourdomain.com",
+        "# COMFYUI_GPU_COUNT=all",
+        "# COMFYUI_CUDA_VISIBLE_DEVICES=",
+        "# COMFYUI_SHM_SIZE=4g",
+        "# COMFYUI_INSTALL_MULTIGPU=true",
+        "# COMFYUI_NVIDIA_TAG=cu130-megapak",
+        "# COMFYUI_AMD_TAG=rocm",
+        "# COMFYUI_CPU_TAG=cpu",
+        "# OPEN_WEBUI_ENABLE_IMAGE_GENERATION=true",
+        "# OPEN_WEBUI_IMAGE_GENERATION_ENGINE=comfyui",
+        "# OPEN_WEBUI_COMFYUI_BASE_URL=http://comfyui:8188",
+    ):
+        assert token in env_example
+
+    for rel_dir in (
+        "shared/media/input",
+        "shared/media/output",
+        "shared/media/workflows",
+        "shared/media/models/checkpoints",
+        "shared/media/models/diffusion_models",
+        "shared/media/models/loras",
+        "shared/media/models/vae",
+        "shared/media/models/text_encoders",
+        "shared/media/models/controlnet",
+        "shared/media/models/upscale_models",
+        "shared/media/models/embeddings",
+    ):
+        assert rel_dir in start_services.DATA_SUBDIRS
+    assert "COMFYUI_HOSTNAME" in start_services.PUBLIC_HOSTNAME_KEYS
+    assert ("comfyui", "COMFYUI_HOSTNAME") in start_services.DASHBOARD_CONFIG_MAP
+    assert "comfyui" in start_services.COMMENTED_CADDY_DASHBOARD_KEYS
+    assert "comfyui_models" in start_services.EXISTING_DATA_VOLUME_SUFFIXES
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "DASHBOARD_HOSTNAME=hub.example.com\nCOMFYUI_HOSTNAME=comfyui.example.com\n",
+        encoding="utf-8",
+    )
+    priv_out = start_services.generate_dashboard_config(
+        environment="private",
+        env_path=env_file,
+        output_path=tmp_path / "data" / "runtime" / "dashboard" / "config.json",
+        repo_root=tmp_path,
+    )
+    assert json.loads(priv_out.read_text(encoding="utf-8"))["comfyui"] == "comfyui.example.com"
+    pub_out = start_services.generate_dashboard_config(
+        environment="public",
+        env_path=env_file,
+        output_path=tmp_path / "data" / "runtime" / "dashboard" / "config.json",
+        repo_root=tmp_path,
+    )
+    assert "comfyui" not in json.loads(pub_out.read_text(encoding="utf-8"))
+
+    index_html = (REPO_ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
+    styles_css = (REPO_ROOT / "dashboard" / "styles.css").read_text(encoding="utf-8")
+    app_js = (REPO_ROOT / "dashboard" / "app.js").read_text(encoding="utf-8")
+    assert "metric-comfyui-vram" in index_html
+    assert "metric-comfyui-vram-sub" in index_html
+    assert "repeat(auto-fit, minmax(185px, 1fr))" in styles_css
+    assert ".ctrl-btn:disabled.is-unavailable" in styles_css
+    assert "8 controllable" in app_js
+    assert "existsCount" in app_js
+    assert "Not active" in app_js
+    assert "http://comfyui:8188" in app_js
+    assert '"comfyui"' in app_js
+
+    setup_doc = (REPO_ROOT / "docs" / "setup-tutorial.md").read_text(encoding="utf-8")
+    assert "all 8 optional groups" in setup_doc
+    assert "all 7 optional groups" not in setup_doc
+
+
+def test_docker_compose_all_profiles_resolve() -> None:
+    """All Compose profiles (gpu-nvidia, gpu-amd, cpu, none) must render cleanly."""
+    if (
+        not (REPO_ROOT / ".env").exists()
+        or not (REPO_ROOT / "supabase" / "docker" / "docker-compose.yml").exists()
+    ):
+        pytest.skip("Requires local .env and cloned supabase/docker checkout.")
+
+    compose_cmd = start_services.get_compose_cmd()
+    probe = subprocess.run(
+        [*compose_cmd, "version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=15,
+    )
+    if probe.returncode != 0:
+        pytest.skip("Docker Compose CLI unavailable.")
+
+    compose_env = {**os.environ, "STACK_CONTROL_TOKEN": "test-stack-control-token"}
+    expected_comfyui_image = {
+        "gpu-nvidia": "comfyui-gpu",
+        "gpu-amd": "comfyui-gpu-amd",
+        "cpu": "comfyui-cpu",
+        "none": None,
+    }
+    for profile, expected_svc in expected_comfyui_image.items():
+        cmd = [
+            *compose_cmd,
+            "-p",
+            "localai",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.override.private.yml",
+        ]
+        if profile != "none":
+            cmd.extend(["--profile", profile])
+        cmd.extend(["config", "--format", "json"])
+        res = subprocess.run(
+            cmd,
+            cwd=REPO_ROOT,
+            env=compose_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+        assert res.returncode == 0, f"Profile '{profile}' failed: {res.stderr}"
+        services = json.loads(res.stdout)["services"]
+        present_comfy = [name for name in services if name.startswith("comfyui-")]
+        if expected_svc is None:
+            assert present_comfy == []
+        else:
+            assert present_comfy == [expected_svc]
+
+
+@pytest.mark.parametrize(
+    ("environment", "expect_apply", "expected_timeout", "expected_label"),
+    [
+        ("private", False, 30, "Refreshed"),
+        ("public", True, 300, "Applied"),
+    ],
+)
+def test_refresh_optional_services_state_command_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    environment: str,
+    expect_apply: bool,
+    expected_timeout: int,
+    expected_label: str,
+) -> None:
+    """
+    Verify ``refresh_optional_services_state`` command args and timeout per environment.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        capsys: Pytest stdout/stderr capture fixture.
+        environment: Target environment (``private`` or ``public``).
+        expect_apply: Whether ``--apply-desired`` must be passed.
+        expected_timeout: Expected subprocess timeout in seconds.
+        expected_label: Expected stdout action verb on success.
+
+    """
+
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Record subprocess arguments and simulate a successful sync run."""
+
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    start_services.refresh_optional_services_state(environment=environment)
+
+    expected_cmd = [
+        sys.executable,
+        str(REPO_ROOT / "manage_services.py"),
+        "sync",
+    ]
+    if expect_apply:
+        expected_cmd.append("--apply-desired")
+    expected_cmd.extend(["--updated-by", "start_services"])
+
+    assert captured["cmd"] == expected_cmd
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert kwargs["timeout"] == expected_timeout
+    assert kwargs["capture_output"] is True
+    assert kwargs["text"] is True
+    assert kwargs["encoding"] == "utf-8"
+    assert kwargs["check"] is False
+    assert (
+        f"{expected_label} optional services state snapshot for dashboard."
+        in capsys.readouterr().out
+    )
+
+
+def test_refresh_optional_services_state_warns_on_timeout_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify timeout and non-zero sync exits emit warnings without raising."""
+
+    def raise_timeout(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Simulate ``manage_services.py sync`` exceeding the configured timeout."""
+
+        timeout = kwargs["timeout"]
+        assert timeout == 300
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=300)
+
+    monkeypatch.setattr(subprocess, "run", raise_timeout)
+    start_services.refresh_optional_services_state(environment="public")
+    timeout_out = capsys.readouterr().out
+    assert "Warning: Could not refresh optional services state snapshot:" in timeout_out
+    assert "timed out after 300 seconds" in timeout_out
+
+    def fail_sync(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Simulate a non-zero exit from ``manage_services.py sync``."""
+
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=1, stdout="", stderr="corrupt state file"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fail_sync)
+    start_services.refresh_optional_services_state(environment="public")
+    out = capsys.readouterr().out
+    assert "Warning: Could not refresh optional services state snapshot: corrupt state file" in out

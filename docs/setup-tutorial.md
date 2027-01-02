@@ -558,8 +558,8 @@ Configure the apps **in the order below** so each service's generated keys and U
 
 1. Open `http://localhost:8090` in your browser.
 2. Confirm the header shows **Local** mode (detected from Caddy `/config.json`), your configured **Profile** badge (`STACK_PROFILE`), and the **Detected** Ollama profile badge (matching with `✓` or warning in amber on mismatch).
-3. Review the **live usage summary** (active containers, stack RAM, total CPU, and Ollama VRAM via `/api/ps`). Adjust the **Auto** refresh selector (`15s / 30s / 60s / Off`, saved in browser storage and paused when the tab is hidden) and toggle **Light / Dark** theme anytime.
-4. Each service has a **single unified card** with live CPU/RAM metrics, status, links, saved state, and inline **Start / Stop** controls for all 7 optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`, `open-webui`, `n8n`, and `supabase-extras`). Core services (`ollama`, `bifrost`, `supabase-core`, `searxng`) are protected and never stopped.
+3. Review the **live usage summary** (active containers, stack RAM, total CPU, Ollama VRAM via `/api/ps`, and ComfyUI VRAM via `/system_stats`). Adjust the **Auto** refresh selector (`15s / 30s / 60s / Off`, saved in browser storage and paused when the tab is hidden) and toggle **Light / Dark** theme anytime.
+4. Each service has a **single unified card** with live CPU/RAM metrics, status, links, saved state, and inline **Start / Stop** controls for all 8 optional groups (`neo4j`, `langflow`, `qdrant`, `langfuse`, `open-webui`, `n8n`, `supabase-extras`, and `comfyui`). Core services (`ollama`, `bifrost`, `supabase-core`, `searxng`) are protected and never stopped.
 5. Expand **Quick Reference** anytime for one-click copy of stack commands (automatically using your configured profile for `docker compose ... down`) and internal Docker DNS addresses.
 
 ---
@@ -716,22 +716,43 @@ SearXNG has **no admin UI**. It is already pre-configured with `valkey://redis:6
 
 ---
 
-## Part 4 — Secondary Services Appendix (Neo4j, Langflow, Qdrant)
+## Part 4 — Secondary Services Appendix (Neo4j, Langflow, Qdrant, ComfyUI)
 
-These three optional services are deferred from the main walkthrough. Enable any of them anytime without editing `.env` or `docker-compose.yml`:
+These optional services are deferred from the main walkthrough. Enable any of them anytime without editing `docker-compose.yml`:
 
 | Service | Start Command | Local URL | Internal Docker DNS | Minimal Notes When Enabling Later |
 | :--- | :--- | :--- | :--- | :--- |
 | **Neo4j** | `python manage_services.py start neo4j` | `http://localhost:7474` | `neo4j:7474` / `bolt://neo4j:7687` | Uses `NEO4J_AUTH` set in Step 1.9 (applied only when the `neo4j_data` volume is empty). RAM capped at `1G` (heap `256M–512M`, pagecache `256M`). |
 | **Langflow** | `python manage_services.py start langflow` | `http://localhost:7860` | `http://langflow:7860` | Uses local SQLite (`langflow` volume, capped at `2G` RAM / `2.0` CPUs). Configure Global Variables in UI (Bifrost Virtual Key, `http://bifrost:4000/v1`). For optional Langfuse tracing, set `LANGFLOW_LANGFUSE_PUBLIC_KEY` and `LANGFLOW_LANGFUSE_SECRET_KEY` in `.env` (leave `LANGFUSE_BASE_URL` unset or `http://langfuse-web:3000`) and recreate `langflow`. |
 | **Qdrant** | `python manage_services.py start qdrant` | `http://localhost:6333/dashboard` | `http://qdrant:6333` *(gRPC `6334`)* | No API key configured by default (`qdrant_storage` volume). Create collections directly from n8n/Langflow or the dashboard. Local-only (not routed through Caddy). |
+| **ComfyUI** | `python manage_services.py start comfyui` | `http://localhost:8188` | `http://comfyui:8188` | Profile-scoped (`gpu-nvidia`, `gpu-amd`, `cpu`; skipped on `none`). Stopped by default (`desired=False`). Live VRAM appears in Dashboard and `manage_services.py metrics` via `GET /system_stats` only while running. |
 
 Check status or stop them again at any time:
 
 ```bash
 python manage_services.py status
-python manage_services.py stop neo4j langflow qdrant
+python manage_services.py stop neo4j langflow qdrant comfyui
 ```
+
+### ComfyUI Setup, Multi-GPU, Storage & Open WebUI Integration
+
+1. **Multi-GPU vs. Single Dedicated GPU (`.env`)**:
+   - **Both GPUs (`ComfyUI-MultiGPU`)**: Set `COMFYUI_GPU_COUNT=all`, `COMFYUI_INSTALL_MULTIGPU=true`, and list GPU UUIDs (or indices) in `COMFYUI_CUDA_VISIBLE_DEVICES` (primary GPU first so it maps to `cuda:0`, e.g., RTX 5060 Ti followed by RTX 3060).
+   - **Single GPU only (e.g., RTX 5060 Ti)**: Keep `COMFYUI_GPU_COUNT=all` (or `1`) and set `COMFYUI_CUDA_VISIBLE_DEVICES=<5060-ti-uuid>`. Leave it empty or commented to expose all GPUs (safely unset by `config/comfyui/entrypoint-wrapper.sh`).
+   - **Image tag pins**: Override `COMFYUI_NVIDIA_TAG` (default `cu130-megapak`), `COMFYUI_AMD_TAG` (default `rocm`), or `COMFYUI_CPU_TAG` (default `cpu`) in `.env`.
+   - **Public exposure**: `{$COMFYUI_HOSTNAME}` stays commented out in `config/caddy/Caddyfile` by default because ComfyUI has no built-in authentication. Protect it behind auth before uncommenting.
+2. **Model Storage (`ext4` Volume vs. Windows Explorer Drop-In)**:
+   - Heavy checkpoints, diffusion models, LoRAs, and VAEs downloaded inside ComfyUI or ComfyUI-Manager belong in the WSL2 `ext4` named volume **`comfyui_models`** (`/root/ComfyUI/models`) for fast loading.
+   - For quick Windows Explorer drop-in, copy files into `data/shared/media/models/<subfolder>/` (`checkpoints`, `diffusion_models`, `loras`, `vae`, `text_encoders`, `controlnet`, `upscale_models`, `embeddings`), mounted read-only at `/shared_models` via `config/comfyui/extra_model_paths.yaml` (`is_default: false`).
+   - Generated artifacts and workflows live in `data/shared/media/{input,output,workflows}` and are immediately visible to `n8n` at `/data/shared/media/...`.
+3. **Windows / WSL2 Performance Tuning**:
+   - Ensure `%USERPROFILE%\.wslconfig` allocates enough RAM/swap for large diffusion models (see [Step 0.3](#03-windows-only--recommended-wsl-2-memory-limits)).
+   - In **NVIDIA Control Panel → Manage 3D Settings**, set **CUDA - Sysmem Fallback Policy → Prefer No Sysmem Fallback** to prevent silent slow spillover from VRAM into system RAM on Windows display GPUs.
+   - If you hit pinned-memory allocation errors or sluggish offload under WSL2, add `--disable-pinned-memory` to `COMFYUI_CLI_ARGS` in `.env` and recreate `comfyui-gpu`.
+4. **Open WebUI Image Generation Integration**:
+   - `open-webui` is pre-wired (without `depends_on: comfyui`, so Open WebUI starts normally even while ComfyUI is stopped): `ENABLE_IMAGE_GENERATION=true`, `IMAGE_GENERATION_ENGINE=comfyui`, `COMFYUI_BASE_URL=http://comfyui:8188`.
+   - In ComfyUI, enable **Dev Mode Options** in Settings, build/test your workflow, then click **Export (API)** to download the API-format JSON.
+   - In Open WebUI (**Admin Panel → Settings → Images**), confirm the ComfyUI base URL is `http://comfyui:8188`, upload the API-format workflow JSON, and map the prompt/model/size node IDs before saving.
 
 ---
 

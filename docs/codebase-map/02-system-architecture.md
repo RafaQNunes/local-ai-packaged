@@ -9,7 +9,7 @@ flowchart TB
     MGR["manage_services.py"]
     COMPOSE["docker-compose.yml + overrides"]
     ENV[".env (STACK_PROFILE, DATA_DIR)"]
-    CFG["config/ (caddy · bifrost · searxng · langfuse/clickhouse)"]
+    CFG["config/ (caddy · bifrost · searxng · langfuse/clickhouse · comfyui)"]
     DATA["data/ (shared · services/n8n/backup · state · runtime)"]
   end
 
@@ -17,6 +17,7 @@ flowchart TB
     subgraph T2_DATA["Core Data, Storage & Inference (WSL2 ext4 Volumes)"]
       SUPA[("Supabase Stack: db + kong + auth/storage")]
       OLLAMA["ollama (cpu / gpu-nvidia / gpu-amd)"]
+      COMFY["comfyui (cpu / gpu-nvidia / gpu-amd · optional)"]
       REDIS[("redis (valkey:8-alpine)")]
       QDRANT[("qdrant (optional)")]
       NEO4J[("neo4j (optional · neo4j_data/logs)")]
@@ -60,13 +61,16 @@ flowchart TB
   MGR -.->|"CLI docker or HTTP proxy"| DSP
   CTRL -->|"HTTP :2375 (control-internal)"| DSP
   CTRL -.->|"GET /api/ps (3s)"| OLLAMA
+  CTRL -.->|"GET /system_stats (3s when running)"| COMFY
   CTRL -->|"rw /state"| DATA
   ENV -.-> COMPOSE
   DATA -.->|"ro runtime/bifrost/config.json"| BIFROST
   DATA -.->|"rw shared + backup"| N8N
+  DATA -.->|"rw media/{input,output,workflows} + ro media/models"| COMFY
   DATA -.->|"rw runtime/searxng"| SEARXNG
   CFG -.->|"ro Caddyfile + addons"| CADDY
   CFG -.->|"ro clickhouse XML"| LF_CH
+  CFG -.->|"ro entrypoint/pre-start/extra_model_paths"| COMFY
 
   BIFROST -->|"http://ollama:11434"| OLLAMA
   BIFROST -.->|"cloud providers"| EXT_LLM
@@ -89,6 +93,7 @@ flowchart TB
   LF_WRK --> REDIS
 
   WEBUI -->|"OLLAMA_BASE_URL"| OLLAMA
+  WEBUI -.->|"COMFYUI_BASE_URL (no depends_on)"| COMFY
   WEBUI -.->|"manual UI connection"| BIFROST
   SEARXNG -->|"DB /0"| REDIS
 
@@ -101,6 +106,7 @@ flowchart TB
   CADDY --> SUPA
   CADDY --> NEO4J
   CADDY -.->|"commented by default"| BIFROST
+  CADDY -.->|"commented by default"| COMFY
   CADDY -.->|"commented by default"| OLLAMA
   CADDY -.->|"commented by default"| SEARXNG
   USER --> CADDY
@@ -130,8 +136,9 @@ flowchart TB
 | `redis` | — | `256M` (`--maxmemory 192mb noeviction`) | `redis-cli ping` (`3s` / `10` retries) |
 | `searxng` | — | — | Python `http://127.0.0.1:8080/healthz` (`30s` / `3` retries / `15s` start) |
 | `stack-control` / `docker-socket-proxy` | `0.25` ea | `128M` / `64M` | — |
+| `comfyui` (`comfyui-*`, optional) | — | — (`shm_size: 4g`) | `http://127.0.0.1:8188/system_stats` (`30s` / `5` retries / `60s` start) |
 
 Total Langfuse v4 stack RAM ceiling: `1G + 1G + 1536M + 512M + 256M = 4.25 GiB`.
 
-- **Profile sync**: `STACK_PROFILE` in `.env` is exposed via Caddy `/config.json` (`stack_profile`); `stack-control` detects the active Ollama service label (`ollama-gpu`/`ollama-cpu`/`ollama-gpu-amd`) and returns `detected_profile` in `GET /api/control/metrics`.
+- **Profile sync**: `STACK_PROFILE` in `.env` is exposed via Caddy `/config.json` (`stack_profile`); `stack-control` detects the active Ollama service label (`ollama-gpu`/`ollama-cpu`/`ollama-gpu-amd`), falling back to ComfyUI labels (`comfyui-gpu`/`comfyui-cpu`/`comfyui-gpu-amd`), and returns `detected_profile` in `GET /api/control/metrics`.
 - **Folders & Volumes**: See [`docs/folders-and-volumes.md`](../folders-and-volumes.md) for the complete 3-bucket tree, host bind mounts, Docker named volumes, and future container storage conventions.
