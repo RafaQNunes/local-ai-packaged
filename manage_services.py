@@ -2,7 +2,7 @@
 """
 Independent CLI and private HTTP control API for optional MyHub services.
 
-This module manages seven optional service groups without modifying
+This module manages eight optional service groups without modifying
 ``docker-compose.yml`` or ``.env``:
 
 - ``neo4j``: ``localai-neo4j-1``
@@ -19,6 +19,7 @@ This module manages seven optional service groups without modifying
   stage 2 (``supabase-storage``, ``supabase-studio``). Core Supabase
   containers (``db``, ``pooler``, ``envoy``, ``rest``, ``auth``) remain
   protected so Postgres, API, and n8n keep running.
+- ``comfyui``: ``comfyui`` (profile-scoped, desired ``False`` by default)
 
 It supports two execution modes:
 
@@ -26,7 +27,8 @@ It supports two execution modes:
 - Private API server (``serve``): exposes a minimal stdlib HTTP API intended
   to run behind Caddy in private mode against ``docker-socket-proxy``.
   Includes a read-only cached ``GET /api/control/metrics`` endpoint for live
-  container status, CPU/RAM usage, detected hardware profile, and Ollama VRAM.
+  container status, CPU/RAM usage, detected hardware profile, Ollama VRAM, and
+  ComfyUI VRAM.
 
 """
 
@@ -34,7 +36,7 @@ It supports two execution modes:
 # %% [markdown]
 # # `manage_services.py` — Optional Service Groups CLI & Private Control API
 #
-# Manages the seven optional MyHub (`localai`) service groups independently via
+# Manages the eight optional MyHub (`localai`) service groups independently via
 # host Docker CLI or the private `stack-control` HTTP API behind Caddy and
 # `docker-socket-proxy`.
 
@@ -45,6 +47,7 @@ import argparse
 import contextlib
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -183,6 +186,7 @@ def _resolve_default_state_file(repo_root: Path | None = None) -> Path:
 DEFAULT_STATE_FILE = _resolve_default_state_file()
 DEFAULT_PROXY_URL = "http://docker-socket-proxy:2375"
 DEFAULT_OLLAMA_URL = "http://ollama:11434"
+DEFAULT_COMFYUI_URL = "http://comfyui:8188"
 DEFAULT_LISTEN_HOST = "0.0.0.0"  # noqa: S104 - container listens on private Docker network
 DEFAULT_LISTEN_PORT = 8095
 DEFAULT_HEALTH_TIMEOUT_SECONDS = 90
@@ -191,6 +195,7 @@ DEFAULT_STOP_TIMEOUT_SECONDS = 15
 DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
 DEFAULT_CLI_TIMEOUT_SECONDS = 60.0
 DEFAULT_OLLAMA_TIMEOUT_SECONDS = 3.0
+DEFAULT_COMFYUI_TIMEOUT_SECONDS = 3.0
 DEFAULT_METRICS_CACHE_SECONDS = 15.0
 MIN_FORCE_REFRESH_INTERVAL_SECONDS = 2.0
 MAX_REQUEST_BODY_BYTES = 16 * 1024
@@ -204,6 +209,11 @@ OLLAMA_SERVICE_TO_PROFILE: dict[str, str] = {
     "ollama-gpu": "gpu-nvidia",
     "ollama-cpu": "cpu",
     "ollama-gpu-amd": "gpu-amd",
+}
+COMFYUI_SERVICE_TO_PROFILE: dict[str, str] = {
+    "comfyui-gpu": "gpu-nvidia",
+    "comfyui-cpu": "cpu",
+    "comfyui-gpu-amd": "gpu-amd",
 }
 BYTE_UNIT_MULTIPLIERS: dict[str, float] = {
     "b": 1,
@@ -239,6 +249,8 @@ class ServiceGroup:
     start_stages: tuple[tuple[str, ...], ...]
     dashboard_services: tuple[str, ...]
     wait_for_health: bool = False
+    default_desired: bool = True
+    profile_scoped: bool = False
 
     @property
     def containers(self) -> tuple[str, ...]:
@@ -334,6 +346,15 @@ def build_service_groups(project_name: str = PROJECT_NAME) -> dict[str, ServiceG
             ),
             dashboard_services=("supabase",),
             wait_for_health=True,
+        ),
+        "comfyui": ServiceGroup(
+            name="comfyui",
+            label="ComfyUI",
+            description="Node-based image, video, and audio generation UI (multi-profile GPU/CPU).",
+            start_stages=(("comfyui",),),
+            dashboard_services=("comfyui",),
+            default_desired=False,
+            profile_scoped=True,
         ),
     }
 
@@ -511,6 +532,31 @@ def _summarize_group_status(container_states: dict[str, dict[str, Any]]) -> str:
     return "partial"
 
 
+# %% 3.4b _is_group_in_sync
+def _is_group_in_sync(group: ServiceGroup, actual_status: str, want_running: bool) -> bool:
+    """
+    Determine whether a group's observed status matches its desired running flag.
+
+    Profile-scoped groups (such as ``comfyui``) treat ``missing`` as in sync when
+    ``want_running`` is ``False`` so ``--profile none`` stacks do not report drift.
+
+    Args:
+        group: Optional service group definition.
+        actual_status: Aggregated group status (``running``, ``stopped``, ``partial``, or ``missing``).
+        want_running: Persisted desired running flag.
+
+    Returns:
+        bool: ``True`` when the observed state satisfies ``want_running``.
+
+    """
+
+    if want_running:
+        return actual_status == "running"
+    if group.profile_scoped:
+        return actual_status in {"stopped", "missing"}
+    return actual_status == "stopped"
+
+
 # %% 3.5 _compute_cpu_percent
 def _compute_cpu_percent(stats: dict[str, Any]) -> float:
     """
@@ -615,21 +661,28 @@ def _detect_profile_from_containers(
     containers: dict[str, dict[str, Any]],
 ) -> tuple[str, str | None]:
     """
-    Infer active hardware profile from the Compose service label of Ollama.
+    Infer active hardware profile from Ollama or fallback ComfyUI Compose service labels.
+
+    Args:
+        containers: Mapping of container names to collected metric dictionaries.
+
+    Returns:
+        Tuple of ``(profile_name, matched_service_name)``.
 
     """
 
-    fallback: tuple[str, str | None] | None = None
-    for info in containers.values():
-        service = info.get("service")
-        if isinstance(service, str) and service in OLLAMA_SERVICE_TO_PROFILE:
-            profile = OLLAMA_SERVICE_TO_PROFILE[service]
-            if info.get("status") == "running":
-                return profile, service
-            if fallback is None:
-                fallback = (profile, service)
-    if fallback is not None:
-        return fallback
+    for mapping in (OLLAMA_SERVICE_TO_PROFILE, COMFYUI_SERVICE_TO_PROFILE):
+        fallback: tuple[str, str | None] | None = None
+        for info in containers.values():
+            service = info.get("service")
+            if isinstance(service, str) and service in mapping:
+                profile = mapping[service]
+                if info.get("status") == "running":
+                    return profile, service
+                if fallback is None:
+                    fallback = (profile, service)
+        if fallback is not None:
+            return fallback
     return "none", None
 
 
@@ -683,6 +736,132 @@ def fetch_ollama_ps(
             models.append({"name": name, "size_vram": max(0, size_vram)})
 
     return {"reachable": True, "vram_bytes": total_vram, "models": models}
+
+
+def _safe_non_negative_int(value: Any) -> int | None:
+    """
+    Convert a finite, non-boolean, non-negative JSON number to ``int``.
+
+    Args:
+        value: Raw JSON field value.
+
+    Returns:
+        Non-negative integer value, or ``None`` for booleans, non-finite floats, or invalid inputs.
+
+    """
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return int(value)
+
+
+# %% 3.11 fetch_comfyui_stats
+def fetch_comfyui_stats(
+    comfyui_url: str = DEFAULT_COMFYUI_URL,
+    timeout_seconds: float = DEFAULT_COMFYUI_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """
+    Query ComfyUI ``/system_stats`` for GPU/CPU devices and aggregate VRAM usage.
+
+    Always fails gracefully (returning ``reachable: False``) so an offline or
+    slow ComfyUI container never breaks ``/api/control/metrics``.
+
+    Args:
+        comfyui_url: Base URL of the ComfyUI HTTP API.
+        timeout_seconds: Explicit HTTP request timeout in seconds.
+
+    Returns:
+        Dictionary containing reachability, VRAM totals, CPU-only flag, and device entries.
+
+    """
+
+    unreachable: dict[str, Any] = {
+        "reachable": False,
+        "stopped": False,
+        "vram_used_bytes": None,
+        "vram_total_bytes": None,
+        "cpu_only": False,
+        "devices": [],
+    }
+    parsed = urlparse(comfyui_url.rstrip("/"))
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return unreachable
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = f"{parsed.path.rstrip('/')}/system_stats"
+    conn: HTTPConnection = (
+        HTTPSConnection(parsed.hostname, port, timeout=timeout_seconds)
+        if parsed.scheme == "https"
+        else HTTPConnection(parsed.hostname, port, timeout=timeout_seconds)
+    )
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        body = response.read()
+        if response.status != HTTPStatus.OK:
+            return unreachable
+        payload = json.loads(body.decode("utf-8"))
+    except (HTTPException, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return unreachable
+    finally:
+        conn.close()
+
+    raw_devices = payload.get("devices") if isinstance(payload, dict) else None
+    devices: list[dict[str, Any]] = []
+    total_vram = 0
+    used_vram = 0
+    gpu_with_vram_count = 0
+
+    if isinstance(raw_devices, list):
+        for entry in raw_devices:
+            if not isinstance(entry, dict):
+                continue
+            dev_name = str(entry.get("name") or "unknown")
+            dev_type = str(entry.get("type") or "unknown").lower()
+            raw_index = entry.get("index")
+            dev_index = (
+                raw_index
+                if isinstance(raw_index, int) and not isinstance(raw_index, bool)
+                else None
+            )
+            parsed_total = _safe_non_negative_int(entry.get("vram_total"))
+            parsed_free = _safe_non_negative_int(entry.get("vram_free"))
+            vram_total = parsed_total if parsed_total is not None and parsed_total > 0 else 0
+            vram_free = parsed_free if parsed_free is not None else 0
+            vram_used: int | None = None
+            clamped_free: int | None = None
+            if dev_type != "cpu" and vram_total > 0:
+                clamped_free = min(vram_total, vram_free)
+                vram_used = vram_total - clamped_free
+                total_vram += vram_total
+                used_vram += vram_used
+                gpu_with_vram_count += 1
+            devices.append(
+                {
+                    "name": dev_name,
+                    "type": dev_type,
+                    "index": dev_index,
+                    "vram_total": vram_total if vram_total > 0 else None,
+                    "vram_free": clamped_free,
+                    "vram_used": vram_used,
+                }
+            )
+
+    cpu_only = (
+        gpu_with_vram_count == 0
+        and bool(devices)
+        and all(device["type"] == "cpu" for device in devices)
+    )
+    return {
+        "reachable": True,
+        "stopped": False,
+        "vram_used_bytes": used_vram if gpu_with_vram_count > 0 else None,
+        "vram_total_bytes": total_vram if gpu_with_vram_count > 0 else None,
+        "cpu_only": cpu_only,
+        "devices": devices,
+    }
 
 
 # %% [markdown]
@@ -1141,11 +1320,14 @@ def resolve_target_groups(targets: list[str]) -> list[str]:
 # %% 6.2 default_desired_state
 def default_desired_state() -> dict[str, bool]:
     """
-    Return the default desired state with every optional group enabled.
+    Return the default desired state using each service group's ``default_desired`` flag.
+
+    Returns:
+        Mapping of optional group names to their default desired running state.
 
     """
 
-    return dict.fromkeys(SERVICE_GROUPS, True)
+    return {name: group.default_desired for name, group in SERVICE_GROUPS.items()}
 
 
 # %% 6.3 _backup_corrupt_state_file
@@ -1332,6 +1514,7 @@ class ServiceController:
         health_poll_seconds: float = DEFAULT_HEALTH_POLL_SECONDS,
         stop_timeout_seconds: int = DEFAULT_STOP_TIMEOUT_SECONDS,
         ollama_url: str = DEFAULT_OLLAMA_URL,
+        comfyui_url: str = DEFAULT_COMFYUI_URL,
         metrics_cache_seconds: float = DEFAULT_METRICS_CACHE_SECONDS,
     ) -> None:
         """
@@ -1345,6 +1528,7 @@ class ServiceController:
         self._health_poll_seconds = max(MIN_HEALTH_POLL_SECONDS, health_poll_seconds)
         self._stop_timeout_seconds = stop_timeout_seconds
         self._ollama_url = ollama_url
+        self._comfyui_url = comfyui_url
         self._metrics_cache_seconds = max(0.0, metrics_cache_seconds)
         self._lock = threading.Lock()
         self._metrics_lock = threading.Lock()
@@ -1389,6 +1573,18 @@ class ServiceController:
 
             containers = self._backend.collect_container_metrics()
             ollama = fetch_ollama_ps(self._ollama_url)
+            comfyui_info = containers.get("comfyui")
+            if comfyui_info is not None and comfyui_info.get("running"):
+                comfyui = fetch_comfyui_stats(self._comfyui_url)
+            else:
+                comfyui = {
+                    "reachable": False,
+                    "stopped": True,
+                    "vram_used_bytes": None,
+                    "vram_total_bytes": None,
+                    "cpu_only": False,
+                    "devices": [],
+                }
             detected_profile, detected_ollama_service = _detect_profile_from_containers(containers)
 
             existing = load_state_file(self._state_path)
@@ -1416,7 +1612,7 @@ class ServiceController:
                         }
                 status = _summarize_group_status(group_containers)
                 want_running = desired[group_name]
-                in_sync = status == "running" if want_running else status == "stopped"
+                in_sync = _is_group_in_sync(group, status, want_running)
                 if not in_sync:
                     all_in_sync = False
                 groups_summary[group_name] = {
@@ -1457,6 +1653,7 @@ class ServiceController:
                 },
                 "containers": containers,
                 "ollama": ollama,
+                "comfyui": comfyui,
                 "groups": groups_summary,
             }
             self._metrics_cache = payload
@@ -1494,9 +1691,7 @@ class ServiceController:
 
             actual_status = _summarize_group_status(container_states)
             want_running = normalized_desired[group_name]
-            group_in_sync = (
-                actual_status == "running" if want_running else actual_status == "stopped"
-            )
+            group_in_sync = _is_group_in_sync(group, actual_status, want_running)
             if not group_in_sync:
                 all_in_sync = False
 
@@ -1693,6 +1888,22 @@ class ServiceController:
                 actions.append(f"stopped {container_name}")
         return actions
 
+    def _group_all_missing(self, group: ServiceGroup) -> bool:
+        """
+        Return ``True`` when every container belonging to ``group`` is absent from Docker.
+
+        Args:
+            group: Optional service group definition.
+
+        Returns:
+            bool: ``True`` if no container in ``group.containers`` exists.
+
+        """
+
+        return all(
+            self._inspect_and_validate_container(cname) is None for cname in group.containers
+        )
+
     def set_groups_running(
         self,
         group_names: list[str],
@@ -1703,8 +1914,13 @@ class ServiceController:
         """
         Start or stop one or more optional groups and persist synchronized state.
 
+        When starting ``all`` groups on a stack profile where a ``profile_scoped``
+        group (such as ``comfyui`` on ``--profile none``) has no containers created,
+        that group is skipped and kept desired ``False`` instead of failing mid-batch.
+
         """
 
+        is_bulk_all = any(raw.strip().lower() == "all" for raw in group_names)
         targets = resolve_target_groups(group_names)
         with self._lock, _state_file_lock(self._state_path):
             existing = load_state_file(self._state_path)
@@ -1715,6 +1931,10 @@ class ServiceController:
                 for group_name in targets:
                     group = SERVICE_GROUPS[group_name]
                     if running:
+                        if is_bulk_all and group.profile_scoped and self._group_all_missing(group):
+                            actions.extend(f"skipped missing {cname}" for cname in group.containers)
+                            desired[group_name] = False
+                            continue
                         actions.extend(self._start_group_unlocked(group, dry_run=True))
                     else:
                         actions.extend(self._stop_group_unlocked(group, dry_run=True))
@@ -1731,6 +1951,10 @@ class ServiceController:
                 for group_name in targets:
                     group = SERVICE_GROUPS[group_name]
                     if running:
+                        if is_bulk_all and group.profile_scoped and self._group_all_missing(group):
+                            actions.extend(f"skipped missing {cname}" for cname in group.containers)
+                            desired[group_name] = False
+                            continue
                         actions.extend(self._start_group_unlocked(group, dry_run=False))
                     else:
                         actions.extend(self._stop_group_unlocked(group, dry_run=False))
@@ -1751,10 +1975,23 @@ class ServiceController:
         """
         Refresh state from Docker, or reconcile Docker containers to match saved ``desired``.
 
+        Refuses ``apply_desired=True`` (outside ``dry_run``) when the persisted state file is
+        corrupt, backing it up instead of silently resetting optional groups from defaults.
+
         """
 
         with self._lock, _state_file_lock(self._state_path):
-            existing = load_state_file(self._state_path)
+            if apply_desired and not dry_run:
+                existing, corrupted = load_state_file_checked(
+                    self._state_path, backup_on_error=True
+                )
+                if corrupted:
+                    raise ControlError(
+                        f"Refusing to apply desired state because '{self._state_path}' is corrupt "
+                        "(a backup copy was created when possible)."
+                    )
+            else:
+                existing = load_state_file(self._state_path)
             desired = _normalize_desired(existing.get("desired"))
             actions: list[str] = []
 
@@ -2076,15 +2313,36 @@ def format_metrics_table(payload: dict[str, Any]) -> str:
 
     totals = payload["totals"]
     ollama = payload["ollama"]
+    comfyui = payload.get("comfyui") or {}
     vram_label = (
         _format_bytes_human(ollama["vram_bytes"]) if ollama.get("reachable") else "unreachable"
     )
+    if comfyui.get("stopped"):
+        comfyui_label = "stopped"
+    elif comfyui.get("reachable"):
+        if comfyui.get("cpu_only"):
+            comfyui_label = "cpu"
+        elif (
+            isinstance(comfyui.get("vram_used_bytes"), int)
+            and not isinstance(comfyui.get("vram_used_bytes"), bool)
+            and isinstance(comfyui.get("vram_total_bytes"), int)
+            and not isinstance(comfyui.get("vram_total_bytes"), bool)
+        ):
+            comfyui_label = (
+                f"{_format_bytes_human(comfyui['vram_used_bytes'])} / "
+                f"{_format_bytes_human(comfyui['vram_total_bytes'])}"
+            )
+        else:
+            comfyui_label = "online"
+    else:
+        comfyui_label = "unreachable"
     lines = [
         f"Detected profile: {payload['detected_profile']} | "
         f"Running: {totals['running']}/{totals['total']} | "
         f"RAM: {_format_bytes_human(totals['mem_bytes'])} | "
         f"CPU: {totals['cpu_percent']:.1f}% | "
-        f"Ollama VRAM: {vram_label}",
+        f"Ollama VRAM: {vram_label} | "
+        f"ComfyUI VRAM: {comfyui_label}",
         "",
         f"{'CONTAINER':<32} {'STATE':<10} {'HEALTH':<10} {'CPU%':>6} {'RAM':>11}",
         "-" * 74,
@@ -2134,6 +2392,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--ollama-url",
         default=os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"),
         help="Ollama base URL for /api/ps VRAM query (default: http://127.0.0.1:11434).",
+    )
+    metrics_parser.add_argument(
+        "--comfyui-url",
+        default=os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188"),
+        help="ComfyUI base URL for /system_stats VRAM query (default: http://127.0.0.1:8188).",
     )
 
     start_parser = subparsers.add_parser(
@@ -2197,6 +2460,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--ollama-url",
         default=os.environ.get("OLLAMA_URL", DEFAULT_OLLAMA_URL),
         help=f"Ollama base URL for /api/ps VRAM query (default: {DEFAULT_OLLAMA_URL}).",
+    )
+    serve_parser.add_argument(
+        "--comfyui-url",
+        default=os.environ.get("COMFYUI_URL", DEFAULT_COMFYUI_URL),
+        help=f"ComfyUI base URL for /system_stats VRAM query (default: {DEFAULT_COMFYUI_URL}).",
     )
     serve_parser.add_argument(
         "--reconcile-on-start",
@@ -2299,6 +2567,7 @@ def main(argv: list[str] | None = None) -> int:
                 backend=backend,
                 state_path=args.state_file,
                 ollama_url=args.ollama_url,
+                comfyui_url=args.comfyui_url,
             )
             handler = make_api_handler(
                 controller,
@@ -2309,8 +2578,8 @@ def main(argv: list[str] | None = None) -> int:
             server = ThreadingHTTPServer((args.host, args.port), handler)
             sys.stdout.write(
                 f"[stack-control] Listening on http://{args.host}:{args.port} "
-                f"(proxy={args.proxy_url}, ollama={args.ollama_url}, state={args.state_file}, "
-                f"reconcile_on_start={args.reconcile_on_start})\n"
+                f"(proxy={args.proxy_url}, ollama={args.ollama_url}, comfyui={args.comfyui_url}, "
+                f"state={args.state_file}, reconcile_on_start={args.reconcile_on_start})\n"
             )
             sys.stdout.flush()
             if args.reconcile_on_start:
@@ -2333,6 +2602,7 @@ def main(argv: list[str] | None = None) -> int:
                 backend=DockerCliBackend(),
                 state_path=args.state_file,
                 ollama_url=args.ollama_url,
+                comfyui_url=args.comfyui_url,
             )
             result = controller.get_metrics(force_refresh=True)
             if args.json:

@@ -2,8 +2,8 @@
 
 Evidence-based, token-economical map of **MyHub (`localai`)**: a Docker Compose self-hosted AI stack with Python CLI orchestrators, a private authenticated control API, and a pure static dashboard organized into a 3-bucket layout (`config/`, `data/`, `dashboard/`).
 
-- **Last updated**: `2026-12-31`
-- **Based on commit**: `495d3f1` (+ 3-bucket directory reorganization into `config/` and unified `data/` via `DATA_DIR`, Neo4j named volumes `neo4j_data`/`neo4j_logs`, Caddy `/srv/runtime/dashboard`, untracked runtime configs, and future container storage layout)
+- **Last updated**: `2027-01-02`
+- **Based on commit**: `28772a0` (+ ComfyUI multi-profile integration, `config/comfyui/`, dual-layer model storage, Open WebUI image-gen wiring, `manage_services.py` 8th optional group & `/system_stats` VRAM metrics, Dashboard 5th metric card & service card)
 - **Archetypes**: Infrastructure as Code (Docker Compose) · CLI tools (`start_services.py`, `manage_services.py`) · Private HTTP API (`stack-control`) · Static Frontend (`dashboard/`)
 
 ## Start here
@@ -24,7 +24,7 @@ Evidence-based, token-economical map of **MyHub (`localai`)**: a Docker Compose 
 
 - [Flow 1 — Stack Bootstrap](./04-data-flows/stack-bootstrap.md) — `start_services.py` preflight, `STACK_CONTROL_TOKEN`, `resolve_data_dir()` / `ensure_data_directories()`, Supabase sparse-clone & scoped LF `.env`, `config/` → `data/runtime/` generation, single-pass Compose start.
 - [Flow 2 — Bifrost AI Gateway & OTel](./04-data-flows/bifrost-gateway.md) — `config/bifrost/config.base.json` → `data/runtime/bifrost/config.json`, SQLite stores, Ollama routing, optional Langfuse v4 OTel.
-- [Flow 3 — Optional Services Control](./04-data-flows/optional-services-control.md) — `manage_services.py` CLI (`DATA_DIR`-aware default state path), 7 optional groups, authenticated `stack-control` API, atomic `data/state/services-state.json`.
+- [Flow 3 — Optional Services Control](./04-data-flows/optional-services-control.md) — `manage_services.py` CLI (`DATA_DIR`-aware default state path), 8 optional groups (incl. profile-scoped `comfyui`, stopped by default), authenticated `stack-control` API, atomic `data/state/services-state.json`.
 - [Flow 4 — Dashboard Loading & Probes](./04-data-flows/dashboard-loading.md) — Pure static `dashboard/`, `/config.json` served from `data/runtime/dashboard/`, live polling with backoff, `X-MyHub-Control` header & light/dark theme.
 - [Flow 5 — Caddy Ingress & Routing](./04-data-flows/caddy-ingress-and-routing.md) — `config/caddy/Caddyfile`, `(security_headers)` snippet, private token-injecting addon, `/srv/runtime/dashboard` config route (no `/state/*` mount or route).
 

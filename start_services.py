@@ -100,6 +100,17 @@ DEFAULT_DATA_DIR_NAME: str = "data"
 DATA_SUBDIRS: tuple[str, ...] = (
     "shared/inbox",
     "shared/media",
+    "shared/media/input",
+    "shared/media/output",
+    "shared/media/workflows",
+    "shared/media/models/checkpoints",
+    "shared/media/models/diffusion_models",
+    "shared/media/models/loras",
+    "shared/media/models/vae",
+    "shared/media/models/text_encoders",
+    "shared/media/models/controlnet",
+    "shared/media/models/upscale_models",
+    "shared/media/models/embeddings",
     "shared/projects",
     "shared/vault",
     "services/n8n/backup",
@@ -122,6 +133,7 @@ PUBLIC_HOSTNAME_KEYS: tuple[str, ...] = (
     "LANGFUSE_HOSTNAME",
     "NEO4J_HOSTNAME",
     "BIFROST_HOSTNAME",
+    "COMFYUI_HOSTNAME",
 )
 DASHBOARD_CONFIG_MAP: tuple[tuple[str, str], ...] = (
     ("dashboard", "DASHBOARD_HOSTNAME"),
@@ -134,8 +146,11 @@ DASHBOARD_CONFIG_MAP: tuple[tuple[str, str], ...] = (
     ("ollama", "OLLAMA_HOSTNAME"),
     ("searxng", "SEARXNG_HOSTNAME"),
     ("bifrost", "BIFROST_HOSTNAME"),
+    ("comfyui", "COMFYUI_HOSTNAME"),
 )
-COMMENTED_CADDY_DASHBOARD_KEYS: frozenset[str] = frozenset({"ollama", "searxng", "bifrost"})
+COMMENTED_CADDY_DASHBOARD_KEYS: frozenset[str] = frozenset(
+    {"ollama", "searxng", "bifrost", "comfyui"}
+)
 EXISTING_DATA_VOLUME_SUFFIXES: tuple[str, ...] = (
     "langfuse_postgres_data",
     "n8n_storage",
@@ -143,6 +158,7 @@ EXISTING_DATA_VOLUME_SUFFIXES: tuple[str, ...] = (
     "langflow",
     "open-webui",
     "neo4j_data",
+    "comfyui_models",
 )
 
 # %% 1.5 Compiled Regex & Placeholder Constants
@@ -2382,26 +2398,41 @@ def run_preflight_checks(environment: str = "private") -> None:
 
 
 # %% 12.3 refresh_optional_services_state
-def refresh_optional_services_state() -> None:
+def refresh_optional_services_state(environment: str = "private") -> None:
     """
-    Refresh ``data/state/services-state.json`` without blocking bootstrap on failure.
+    Refresh or reconcile ``data/state/services-state.json`` without blocking bootstrap.
+
+    In ``private`` mode, ``stack-control`` reconciles desired state on boot, so this
+    only refreshes the snapshot. In ``public`` mode (no ``stack-control`` container),
+    it passes ``--apply-desired`` so desired-off groups (such as ``comfyui``) stay stopped.
+
+    Args:
+        environment: Target deployment environment (``private`` or ``public``).
 
     """
 
     script_path = Path(__file__).resolve().parent / "manage_services.py"
     if not script_path.exists():
         return
+    command = [sys.executable, str(script_path), "sync"]
+    if environment == "public":
+        command.append("--apply-desired")
+    command.extend(["--updated-by", "start_services"])
+    # Public mode runs sync --apply-desired sequentially across up to 17 containers
+    # (15s stop grace each = 255s worst case, or two 90s health waits + stop).
+    timeout_seconds = 300 if environment == "public" else 30
     try:
         result = subprocess.run(
-            [sys.executable, str(script_path), "sync", "--updated-by", "start_services"],
+            command,
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=False,
-            timeout=30,
+            timeout=timeout_seconds,
         )
         if result.returncode == 0:
-            _emit("Refreshed optional services state snapshot for dashboard.")
+            action_label = "Applied" if environment == "public" else "Refreshed"
+            _emit(f"{action_label} optional services state snapshot for dashboard.")
         else:
             detail = (result.stderr or result.stdout).strip()
             _emit(f"Warning: Could not refresh optional services state snapshot: {detail}")
@@ -2584,7 +2615,7 @@ def main(argv: list[str] | None = None) -> int:
 
     stop_existing_containers(profile, args.environment, project_name)
     start_local_ai(profile, args.environment, project_name)
-    refresh_optional_services_state()
+    refresh_optional_services_state(environment=args.environment)
 
     env = parse_env_file(env_file)
     dashboard_host = env.get("DASHBOARD_HOSTNAME", "").strip()

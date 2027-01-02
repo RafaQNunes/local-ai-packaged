@@ -17,6 +17,9 @@ volumes:
   langfuse_minio_data:
   neo4j_data:
   neo4j_logs:
+  comfyui_storage:
+  comfyui_models:
+  comfyui_custom_nodes:
 
 x-logging: &default-logging
   driver: "json-file"
@@ -67,6 +70,41 @@ x-init-ollama: &init-ollama
   command:
     - "-c"
     - "until OLLAMA_HOST=ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done && OLLAMA_HOST=ollama:11434 ollama pull ${DEFAULT_CHAT_MODEL:-gemma4:e2b} && OLLAMA_HOST=ollama:11434 ollama pull ${DEFAULT_EMBEDDING_MODEL:-bge-m3}"
+
+x-comfyui: &service-comfyui
+  container_name: comfyui
+  restart: unless-stopped
+  init: true
+  shm_size: ${COMFYUI_SHM_SIZE:-4g}
+  logging: *default-logging
+  expose:
+    - 8188/tcp
+  networks:
+    default:
+      aliases:
+        - comfyui
+  entrypoint: ["bash", "/etc/myhub-comfyui/entrypoint-wrapper.sh"]
+  volumes:
+    - comfyui_storage:/root
+    - comfyui_models:/root/ComfyUI/models
+    - comfyui_custom_nodes:/root/ComfyUI/custom_nodes
+    - ${DATA_DIR:-./data}/shared/media/input:/root/ComfyUI/input
+    - ${DATA_DIR:-./data}/shared/media/output:/root/ComfyUI/output
+    - ${DATA_DIR:-./data}/shared/media/workflows:/root/ComfyUI/user/default/workflows
+    - ${DATA_DIR:-./data}/shared/media/models:/shared_models:ro
+    - ./config/comfyui/entrypoint-wrapper.sh:/etc/myhub-comfyui/entrypoint-wrapper.sh:ro
+    - ./config/comfyui/pre-start.sh:/root/user-scripts/pre-start.sh:ro
+    - ./config/comfyui/extra_model_paths.yaml:/etc/myhub-comfyui/extra_model_paths.yaml:ro
+  healthcheck:
+    test:
+      [
+        "CMD-SHELL",
+        "if command -v curl >/dev/null 2>&1; then curl -sf -m 3 http://127.0.0.1:8188/system_stats >/dev/null; else python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8188/system_stats', timeout=3)\"; fi",
+      ]
+    interval: 30s
+    timeout: 5s
+    retries: 5
+    start_period: 60s
 
 x-langfuse-env: &langfuse-common-env
   DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/postgres
@@ -156,6 +194,9 @@ services:
       - DEFAULT_MODELS=${DEFAULT_CHAT_MODEL:-gemma4:e2b}
       - EMBEDDING_ENGINE=ollama
       - EMBEDDING_MODEL=${DEFAULT_EMBEDDING_MODEL:-bge-m3}
+      - ENABLE_IMAGE_GENERATION=${OPEN_WEBUI_ENABLE_IMAGE_GENERATION:-true}
+      - IMAGE_GENERATION_ENGINE=${OPEN_WEBUI_IMAGE_GENERATION_ENGINE:-comfyui}
+      - COMFYUI_BASE_URL=${OPEN_WEBUI_COMFYUI_BASE_URL:-http://comfyui:8188}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -286,6 +327,7 @@ services:
       - LANGFUSE_HOSTNAME=${LANGFUSE_HOSTNAME:-:8007}
       - NEO4J_HOSTNAME=${NEO4J_HOSTNAME:-:8008}
       - BIFROST_HOSTNAME=${BIFROST_HOSTNAME:-:8009}
+      - COMFYUI_HOSTNAME=${COMFYUI_HOSTNAME:-:8010}
       - LETSENCRYPT_EMAIL=${LETSENCRYPT_EMAIL:-internal}
     cap_drop:
       - ALL
@@ -548,3 +590,43 @@ services:
     image: ollama/ollama:rocm
     depends_on:
      - ollama-gpu-amd
+
+  comfyui-cpu:
+    profiles: ["cpu"]
+    <<: *service-comfyui
+    image: yanwk/comfyui-boot:${COMFYUI_CPU_TAG:-cpu}
+    environment:
+      - CLI_ARGS=${COMFYUI_CPU_CLI_ARGS:---listen 0.0.0.0 --port 8188 --cpu}
+      - COMFYUI_INSTALL_MULTIGPU=false
+
+  comfyui-gpu:
+    profiles: ["gpu-nvidia"]
+    <<: *service-comfyui
+    image: yanwk/comfyui-boot:${COMFYUI_NVIDIA_TAG:-cu130-megapak-pt211}
+    environment:
+      - COMFYUI_CUDA_VISIBLE_DEVICES=${COMFYUI_CUDA_VISIBLE_DEVICES:-}
+      - COMFYUI_INSTALL_MULTIGPU=${COMFYUI_INSTALL_MULTIGPU:-true}
+      - CLI_ARGS=${COMFYUI_CLI_ARGS:---listen 0.0.0.0 --port 8188 --reserve-vram 0.5 --use-sage-attention}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${COMFYUI_GPU_COUNT:-all}
+              capabilities: [gpu]
+
+  comfyui-gpu-amd:
+    profiles: ["gpu-amd"]
+    <<: *service-comfyui
+    image: yanwk/comfyui-boot:${COMFYUI_AMD_TAG:-rocm}
+    environment:
+      - COMFYUI_INSTALL_MULTIGPU=${COMFYUI_INSTALL_MULTIGPU:-false}
+      - CLI_ARGS=${COMFYUI_AMD_CLI_ARGS:---listen 0.0.0.0 --port 8188}
+      - HSA_OVERRIDE_GFX_VERSION=${COMFYUI_HSA_OVERRIDE_GFX_VERSION:-}
+    devices:
+      - "/dev/kfd"
+      - "/dev/dri"
+    group_add:
+      - "video"
+    security_opt:
+      - "seccomp:unconfined"

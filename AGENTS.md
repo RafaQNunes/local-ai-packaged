@@ -15,6 +15,7 @@ Docker Compose (`-p localai`, overridable via `COMPOSE_PROJECT_NAME`) self-hoste
 - **n8n**
 - **Open WebUI**
 - **Langflow**
+- **ComfyUI** (multi-profile `gpu-nvidia` / `gpu-amd` / `cpu`, optional & stopped by default)
 - **Qdrant**
 - **Neo4j**
 - **SearXNG**
@@ -24,8 +25,8 @@ Docker Compose (`-p localai`, overridable via `COMPOSE_PROJECT_NAME`) self-hoste
 
 ## Directory Layout (3-Bucket Architecture)
 
-- **`config/`** (100% tracked): static service configs & templates — `config/caddy/Caddyfile`, `config/caddy/addons/`, `config/bifrost/config.base.json`, `config/searxng/settings-base.yml`, `config/langfuse/clickhouse/`.
-- **`data/`** (100% gitignored, configurable via `DATA_DIR=./data`): unified host-data root — `shared/{inbox,media,projects,vault}` (n8n + future ComfyUI/OpenCode/T3 Code/Obsidian), `services/n8n/backup/`, `state/services-state.json`, and generated `runtime/{bifrost/config.json,searxng/settings.yml,dashboard/config.json}`.
+- **`config/`** (100% tracked): static service configs & templates — `config/caddy/Caddyfile`, `config/caddy/addons/`, `config/bifrost/config.base.json`, `config/searxng/settings-base.yml`, `config/langfuse/clickhouse/`, `config/comfyui/`.
+- **`data/`** (100% gitignored, configurable via `DATA_DIR=./data`): unified host-data root — `shared/{inbox,media,projects,vault}` (n8n + ComfyUI `media/{input,output,workflows,models}` + future OpenCode/T3 Code/Obsidian), `services/n8n/backup/`, `state/services-state.json`, and generated `runtime/{bifrost/config.json,searxng/settings.yml,dashboard/config.json}`.
 - **`dashboard/`** (100% tracked): pure static web assets only (`index.html`, `app.js`, `styles.css`). No state or runtime config files live here.
 - **Root orchestration & unchanged roots**: `docker-compose*.yml`, `start_services.py`, `manage_services.py`, `docs/`, `tests/`, `supabase/`, `docker-data/`, `archive/`.
 
@@ -41,7 +42,7 @@ python start_services.py --upgrade --update-supabase                     # Also 
 python start_services.py --apply-langfuse [--dry-run]                    # Validate raw Langfuse v4 keys, toggle Bifrost OTel, recreate bifrost
 python manage_services.py status                                         # Optional groups status + JSON snapshot
 python manage_services.py metrics [--json]                               # Read-only live status, CPU/RAM, detected profile, Ollama VRAM
-python manage_services.py stop|start <group|all>                         # Toggle neo4j|langflow|qdrant|langfuse|open-webui|n8n|supabase-extras|all
+python manage_services.py stop|start <group|all>                         # Toggle neo4j|langflow|qdrant|langfuse|open-webui|n8n|supabase-extras|comfyui|all
 python manage_services.py sync --apply-desired [--dry-run]               # Reconcile Docker to data/state/services-state.json
 docker compose -p localai -f docker-compose.yml -f docker-compose.override.private.yml --profile <profile> down --remove-orphans
 ```
@@ -59,6 +60,7 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 | `open-webui` | `http://open-webui:8080` | `127.0.0.1:8080` |
 | `n8n` | `http://n8n:5678` | `127.0.0.1:5678` |
 | `langflow` | `http://langflow:7860` | `127.0.0.1:7860` |
+| `comfyui` (`comfyui-*`) | `http://comfyui:8188` | `127.0.0.1:8188` |
 | `kong` / `api-gw` (Supabase Envoy alias) | `http://kong:8000` | `127.0.0.1:8000` (`8443` only with Kong override) |
 | `searxng` | `http://searxng:8080` | `127.0.0.1:8081` |
 | `langfuse-web` / `worker` | `http://langfuse-web:3000` / `:3030` | `127.0.0.1:3000` / `:3030` |
@@ -71,12 +73,12 @@ docker compose -p localai -f docker-compose.yml -f docker-compose.override.priva
 
 - **Default Ollama models** (`.env.example`, `docker-compose.yml`): `DEFAULT_CHAT_MODEL=gemma4:e2b`, `DEFAULT_EMBEDDING_MODEL=bge-m3`. Pulled by `ollama-pull-llama-*` and set as defaults on `open-webui` (direct `OLLAMA_BASE_URL`).
 - **Bifrost** (`maximhq/bifrost:${BIFROST_VERSION:-v2.9.2}`, `512M` RAM / `GOMEMLIMIT=450MiB`): stores config & logs in SQLite (`bifrost_data:/app/data/config.db`, `logs.db`). Tracked template `config/bifrost/config.base.json` (`otel.enabled: false`) generates gitignored runtime `${DATA_DIR}/runtime/bifrost/config.json` (`:ro`), pre-wiring Ollama (`*`) and opt-in Langfuse v4 OTel (`BIFROST_LANGFUSE_PUBLIC_KEY` + `BIFROST_LANGFUSE_SECRET_KEY` wired to `Bearer` + `langfuse-project-id` via `start_services.py --apply-langfuse`).
-- **Pinned image versions**: `N8N_VERSION`, `NEO4J_VERSION`, `QDRANT_VERSION`, `BIFROST_VERSION`, `LANGFLOW_VERSION`, and `DOCKER_SOCKET_PROXY_VERSION` default to pinned versions in `docker-compose*.yml` and can be overridden in `.env`.
+- **Pinned image versions**: `N8N_VERSION`, `NEO4J_VERSION`, `QDRANT_VERSION`, `BIFROST_VERSION`, `LANGFLOW_VERSION`, `DOCKER_SOCKET_PROXY_VERSION`, `COMFYUI_NVIDIA_TAG`, `COMFYUI_AMD_TAG`, and `COMFYUI_CPU_TAG` default to pinned versions in `docker-compose*.yml` and can be overridden in `.env`.
 
 ## Critical Guardrails
 
 - **Separate Data Stores**: `db` = Supabase (`public`) + n8n (`n8n_schema` via `DB_POSTGRESDB_SCHEMA=n8n_schema`, excluded from `PGRST_DB_SCHEMAS`); `postgres` (`postgres:17`) = Langfuse v4 only; `bifrost_data` = Bifrost SQLite (`config.db`/`logs.db`); `langflow` = SQLite (`langflow.db`); `neo4j_data` / `neo4j_logs` = Neo4j named volumes on WSL2 `ext4`. Never mix Postgres backups/migrations.
-- **WSL2 Storage Rule (Active & Future Containers)**: Heavy ML weights, databases, and caches (e.g., `ollama_storage`, `neo4j_data`, future `comfyui_models`) belong in Docker named volumes on WSL2 `ext4`. User-edited and cross-container files belong under `${DATA_DIR}/shared/*` (or optional `.env` overrides: `COMFYUI_DATA_DIR`, `PROJECTS_DIR`, `OBSIDIAN_VAULT_DIR`).
+- **WSL2 Storage Rule (Active & Future Containers)**: Heavy ML weights, databases, and caches (e.g., `ollama_storage`, `neo4j_data`, `comfyui_models`) belong in Docker named volumes on WSL2 `ext4`. User-edited and cross-container files belong under `${DATA_DIR}/shared/*` (e.g., `media/{input,output,workflows}` shared between ComfyUI and n8n, plus read-only drop-in `media/models/`).
 - **Immutable Secrets**: Never rotate `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY`, `ENCRYPTION_KEY` (64 hex chars), `LANGFUSE_SALT`, `NEXTAUTH_SECRET`, `JWT_SECRET`/`ANON_KEY`/`SERVICE_ROLE_KEY`, `VAULT_ENC_KEY`/`SECRET_KEY_BASE`, or `BIFROST_ENCRYPTION_KEY` after first boot. Never use `@`, `%`, `:`, or `/` in `POSTGRES_PASSWORD`.
 - **Profile & Project Name Source of Truth**: `STACK_PROFILE` in `.env` (left empty in `.env.example`). Passing `--profile` when `.env` is empty saves it automatically; omitting both prompts interactively; passing a conflicting `--profile` asks confirmation and cancels if declined (exit 1). `COMPOSE_PROJECT_NAME` in `.env` is optional and defaults to `localai` (must match `^[a-z0-9][a-z0-9_-]*$`, immutable after first boot). Caddy exposes `stack_profile` and `project_name` in `/config.json` (private mode only); `stack-control` receives `COMPOSE_PROJECT_NAME` and reports `detected_profile` from Ollama's service label in `GET /api/control/metrics`.
 - **Shared Redis & Core Exclusions**: `redis` (`valkey:8-alpine`) serves Langfuse and SearXNG (DB `/0`) with empty auth (`REDIS_AUTH`). Update `REDIS_AUTH` and `config/searxng/settings-base.yml` together if enabling `--requirepass`. `manage_services.py` explicitly excludes `redis`, `caddy`, `db`, `supabase-db`, `supabase-pooler`, `supabase-envoy`, `supabase-rest`, `supabase-auth`, `bifrost`, `stack-control`, and `docker-socket-proxy`.

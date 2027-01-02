@@ -321,7 +321,7 @@ summary:focus-visible {
 
 .metrics-summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
   gap: 12px;
   margin-bottom: 20px;
 }
@@ -744,6 +744,10 @@ a.card-url:hover {
 .ctrl-btn:disabled {
   opacity: 0.55;
   cursor: wait;
+}
+
+.ctrl-btn:disabled.is-unavailable {
+  cursor: not-allowed;
 }
 
 .ctrl-btn-start {
